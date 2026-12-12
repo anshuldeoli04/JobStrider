@@ -1,7 +1,13 @@
 import { logLLM } from "../logger.mjs";
+import { trackGroqCall } from "../../config-utils.mjs";
 
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile";
+export const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
+export const GROQ_FALLBACK_MODELS = Object.freeze([
+  "openai/gpt-oss-120b",
+  "qwen/qwen3.8-27b",
+  "openai/gpt-oss-20b",
+]);
 const DEFAULT_GROQ_MIN_DELAY_MS = 2000;
 const DEFAULT_GROQ_MAX_OUTPUT_TOKENS = 2048;
 
@@ -105,40 +111,11 @@ function getGroqPreflightWaitMs() {
   return 0;
 }
 
-export async function callGroq(messages, options = {}) {
-  const apiKey = String(options.apiKey || options.config?.groq_api_key || process.env.GROQ_API_KEY || "").trim();
-  if (!apiKey) {
-    throw new Error("Groq API key missing. Set GROQ_API_KEY in .env.");
-  }
+export function resolveGroqApiKey(options = {}) {
+  return String(options.apiKey ?? options.config?.groq_api_key ?? process.env.GROQ_API_KEY ?? "").trim();
+}
 
-  const minDelayMs = Number(options.groqMinDelayMs || process.env.GROQ_MIN_DELAY_MS || DEFAULT_GROQ_MIN_DELAY_MS);
-  const elapsedMs = Date.now() - lastGroqCallAt;
-  if (lastGroqCallAt && elapsedMs < minDelayMs) {
-    await sleep(minDelayMs - elapsedMs);
-  }
-  const preflightWaitMs = getGroqPreflightWaitMs();
-  if (preflightWaitMs > 30000) {
-    const error = new Error(`Groq TPM cooldown active (${Math.ceil(preflightWaitMs / 1000)}s)`);
-    error.status = 429;
-    error.provider = "groq";
-    error.kind = "rate_minute";
-    error.retryAfterMs = preflightWaitMs;
-    throw error;
-  }
-  if (preflightWaitMs > 0) {
-    await sleep(preflightWaitMs);
-  }
-
-  const envMaxTokens = process.env.GROQ_MAX_OUTPUT_TOKENS
-    ? Number(process.env.GROQ_MAX_OUTPUT_TOKENS)
-    : null;
-  const requestedMaxTokens = Number(
-    options.max_tokens || options.maxOutputTokens || DEFAULT_GROQ_MAX_OUTPUT_TOKENS
-  );
-  const maxTokens = envMaxTokens
-    ? Math.min(requestedMaxTokens, envMaxTokens)
-    : requestedMaxTokens;
-
+async function requestGroqModel(apiKey, modelName, messages, maxTokens, options = {}) {
   const response = await fetch(GROQ_URL, {
     method: "POST",
     headers: {
@@ -146,7 +123,7 @@ export async function callGroq(messages, options = {}) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model: options.model || options.config?.groq_model || process.env.GROQ_MODEL || DEFAULT_GROQ_MODEL,
+      model: modelName,
       messages: normalizeMessages(messages),
       max_tokens: maxTokens,
       temperature: options.temperature ?? 0.1,
@@ -158,7 +135,7 @@ export async function callGroq(messages, options = {}) {
   updateGroqRateLimitState(response.headers);
 
   if (response.status === 429) {
-    const error = new Error("Groq rate limited");
+    const error = new Error(`Groq rate limited (${modelName})`);
     error.status = 429;
     error.provider = "groq";
     const retryAfter = parseDurationMs(response.headers.get("retry-after"));
@@ -185,8 +162,11 @@ export async function callGroq(messages, options = {}) {
       options.responseFormat &&
       /json_validate_failed|failed to validate json|failed to generate json/i.test(errorText)
     ) {
-      logLLM("[Groq] Strict JSON mode failed on Groq. Retrying with prompt-based JSON formatting...");
-      return callGroq(messages, { ...options, responseFormat: undefined });
+      logLLM(`[Groq] Strict JSON mode failed on ${modelName}. Retrying with prompt-based JSON formatting...`);
+      return requestGroqModel(apiKey, modelName, messages, maxTokens, {
+        ...options,
+        responseFormat: undefined,
+      });
     }
     const error = new Error(`Groq request failed (${response.status}): ${errorText.slice(0, 240)}`);
     error.status = response.status;
@@ -194,6 +174,8 @@ export async function callGroq(messages, options = {}) {
     error.kind =
       response.status === 401 || response.status === 403
         ? "auth"
+        : response.status === 404 || /decommissioned|not_found|model.*not.*found/i.test(errorText)
+        ? "model_unavailable"
         : response.status >= 500
         ? "server"
         : "other";
@@ -213,11 +195,13 @@ export async function callGroq(messages, options = {}) {
     cleanContent = cleanContent.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   }
 
-  const modelUsed = data?.model || options.model || DEFAULT_GROQ_MODEL;
+  const modelUsed = data?.model || modelName;
+  trackGroqCall(null, { success: true });
   return {
     text: cleanContent,
     provider: "groq",
     model: modelUsed,
+    usage: data?.usage || null,
     toString() {
       return cleanContent;
     },
@@ -225,4 +209,83 @@ export async function callGroq(messages, options = {}) {
       return cleanContent;
     },
   };
+}
+
+let groqQueue = Promise.resolve();
+
+export function callGroq(messages, options = {}) {
+  const apiKey = resolveGroqApiKey(options);
+  if (!apiKey) {
+    return Promise.reject(new Error("Groq API key missing. Set GROQ_API_KEY in .env."));
+  }
+
+  const run = async () => {
+    const minDelayMs = Number(
+      options.groqMinDelayMs ?? process.env.GROQ_MIN_DELAY_MS ?? DEFAULT_GROQ_MIN_DELAY_MS
+    );
+    const elapsedMs = Date.now() - lastGroqCallAt;
+    if (lastGroqCallAt && elapsedMs < minDelayMs) {
+      await sleep(minDelayMs - elapsedMs);
+    }
+    const preflightWaitMs = getGroqPreflightWaitMs();
+    if (preflightWaitMs > 30000) {
+      const error = new Error(`Groq TPM cooldown active (${Math.ceil(preflightWaitMs / 1000)}s)`);
+      error.status = 429;
+      error.provider = "groq";
+      error.kind = "rate_minute";
+      error.retryAfterMs = preflightWaitMs;
+      throw error;
+    }
+    if (preflightWaitMs > 0) {
+      await sleep(preflightWaitMs);
+    }
+
+    const envMaxTokens = process.env.GROQ_MAX_OUTPUT_TOKENS
+      ? Number(process.env.GROQ_MAX_OUTPUT_TOKENS)
+      : null;
+    const requestedMaxTokens = Number(
+      options.max_tokens || options.maxOutputTokens || DEFAULT_GROQ_MAX_OUTPUT_TOKENS
+    );
+    const maxTokens = envMaxTokens
+      ? Math.min(requestedMaxTokens, envMaxTokens)
+      : requestedMaxTokens;
+
+    const requestedModel =
+      options.model || options.config?.groq_model || process.env.GROQ_MODEL || DEFAULT_GROQ_MODEL;
+    const modelsToTry = [requestedModel, ...GROQ_FALLBACK_MODELS.filter((m) => m !== requestedModel)];
+
+    let lastError = null;
+    for (let i = 0; i < modelsToTry.length; i++) {
+      const modelName = modelsToTry[i];
+      try {
+        return await requestGroqModel(apiKey, modelName, messages, maxTokens, options);
+      } catch (error) {
+        lastError = error;
+        if (error.kind === "auth") {
+          trackGroqCall(null, { success: false });
+          throw error;
+        }
+        const canFallback =
+          i < modelsToTry.length - 1 &&
+          (error.kind === "model_unavailable" ||
+            error.kind === "rate_minute" ||
+            error.kind === "quota_day" ||
+            error.kind === "server" ||
+            error.status === 400);
+        if (canFallback) {
+          logLLM(`[Groq] Model ${modelName} unavailable (${error.kind}); trying fallback ${modelsToTry[i + 1]}...`);
+          continue;
+        }
+        trackGroqCall(null, { success: false });
+        throw error;
+      }
+    }
+
+    trackGroqCall(null, { success: false });
+    throw lastError || new Error("Groq request failed across all fallback models.");
+  };
+
+  const task = groqQueue.then(run, run);
+  groqQueue = task.catch(() => {});
+  return task;
 }

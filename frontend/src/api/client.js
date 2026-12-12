@@ -2,10 +2,9 @@ import axios from 'axios';
 
 const rawBase =
   (typeof window !== 'undefined' && window.__JOBSTRIDER_API_BASE__) ||
-  import.meta.env.VITE_API_BASE_URL ||
   (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null' && !window.location.origin.startsWith('file:')
     ? `${window.location.origin}/api`
-    : 'http://localhost:3001/api');
+    : (import.meta.env.VITE_API_BASE_URL || 'http://localhost:3001/api'));
 
 const apiBaseUrl = rawBase.endsWith('/api')
   ? rawBase.replace(/\/+$/, '')
@@ -60,6 +59,8 @@ export const api = {
   getUsage: () => http.get('/usage').then((res) => res.data),
   testApiKey: (payload) => http.post('/config/test-key', payload).then((res) => res.data),
   updateApiKey: (payload) => http.post('/config/update-key', payload).then((res) => res.data),
+  testGroqKey: (payload) => http.post('/config/test-groq-key', payload).then((res) => res.data),
+  updateGroqKey: (payload) => http.post('/config/update-groq-key', payload).then((res) => res.data),
   uploadCvPdf: (file) =>
     http
       .post('/config/cv-pdf', file, {
@@ -74,9 +75,11 @@ export const api = {
     http.patch('/applications', payload).then((res) => res.data),
   deleteApplication: (id) => http.delete(`/applications/${id}`).then((res) => res.data),
   saveConfig: (payload) => http.post('/config', payload).then((res) => res.data),
+  getScanStatus: () => http.get('/scan/status').then((res) => res.data),
   runScan: (payload) => http.post('/scan', payload).then((res) => res.data),
   stopScan: () => http.post('/scan/stop').then((res) => res.data),
   runEvaluate: (payload) => http.post('/evaluate', payload).then((res) => res.data),
+  stopEvaluate: () => http.post('/evaluate/stop').then((res) => res.data),
   runResume: (payload) => http.post('/resume', payload).then((res) => res.data),
   resetWorkspace: (payload) => http.post('/workspace/reset', payload).then((res) => res.data),
   getOpsHealth: () => http.get('/ops/health').then((res) => res.data),

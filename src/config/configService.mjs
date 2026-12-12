@@ -9,7 +9,11 @@ import {
 } from "./configPaths.mjs";
 import { withFileLockSync, syncSleep, loadJsonFile } from "../utils/fileLock.mjs";
 
-const ENV_FILES = process.env.JOBSTRIDER_ISOLATED === "1"
+const IS_ISOLATED =
+  process.env.JOBSTRIDER_ISOLATED === "1" ||
+  Boolean(process.env.JOBSTRIDER_TEST_WORKSPACE || process.env.JOBSTRIDER_WORKSPACE);
+
+const ENV_FILES = IS_ISOLATED
   ? [ENV_FILE]
   : [path.resolve(REPO_ROOT, ".env.local"), ENV_FILE];
 const PLACEHOLDER_RE = /\[\[[^\]\n]{2,80}\]\]/;
@@ -24,7 +28,7 @@ export function loadEnvFiles() {
       const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
       if (!match) continue;
       const [, key, rawValue] = match;
-      if (process.env[key]) continue;
+      if (process.env[key] !== undefined) continue;
       const normalizedValue = rawValue.replace(/^['"]|['"]$/g, "");
       process.env[key] = normalizedValue;
     }
@@ -51,8 +55,10 @@ export function saveEnvUpdates(updates = {}, filePath = ENV_FILE) {
     });
 
     for (const [k, v] of Object.entries(updates)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(k))) continue;
       if (v !== undefined && v !== null) {
-        retainedLines.push(`${k}=${v}`);
+        const cleanVal = String(v).replace(/[\r\n\0]+/g, "");
+        retainedLines.push(`${k}=${cleanVal}`);
       }
     }
 
@@ -83,6 +89,7 @@ export function saveEnvUpdates(updates = {}, filePath = ENV_FILE) {
 
   for (const [k, v] of Object.entries(updates)) {
     if (v !== undefined && v !== null) process.env[k] = String(v);
+    else if (v === null) delete process.env[k];
   }
 }
 
@@ -94,8 +101,14 @@ export function isPlaceholderCv(content) {
 }
 
 export function loadConfig({ requireApiKey = true } = {}) {
-  const baseConfig = loadJsonFile(path.resolve(REPO_ROOT, "config.json"), { fallback: null });
-  const localConfig = loadJsonFile(CONFIG_LOCAL_FILE, { fallback: null });
+  const baseConfig = loadJsonFile(path.resolve(REPO_ROOT, "config.json"), {
+    fallback: null,
+    warnMessage: "Warning: config.json could not be parsed",
+  });
+  const localConfig = loadJsonFile(CONFIG_LOCAL_FILE, {
+    fallback: null,
+    warnMessage: "Warning: config.local.json could not be parsed",
+  });
   if (!baseConfig && !localConfig) {
     throw new Error("Config file missing. Run `npm run setup` to configure JobStrider.");
   }
@@ -106,6 +119,14 @@ export function loadConfig({ requireApiKey = true } = {}) {
     groq_model: process.env.GROQ_MODEL || jsonConfig.groq_model,
     gemini_daily_request_limit:
       process.env.GEMINI_DAILY_REQUEST_LIMIT || jsonConfig.gemini_daily_request_limit,
+    groq_prescreen_enabled:
+      process.env.GROQ_PRESCREEN_ENABLED !== undefined
+        ? process.env.GROQ_PRESCREEN_ENABLED !== "false"
+        : (jsonConfig.groq_prescreen_enabled ?? true),
+    allow_groq_scoring_fallback:
+      process.env.ALLOW_GROQ_SCORING_FALLBACK !== undefined
+        ? process.env.ALLOW_GROQ_SCORING_FALLBACK === "true"
+        : Boolean(jsonConfig.allow_groq_scoring_fallback),
     name: jsonConfig.name,
     target_roles: Array.isArray(jsonConfig.target_roles) ? jsonConfig.target_roles : [],
     target_locations: Array.isArray(jsonConfig.target_locations) ? jsonConfig.target_locations : [],
@@ -116,6 +137,16 @@ export function loadConfig({ requireApiKey = true } = {}) {
     disabled_sources: Array.isArray(jsonConfig.disabled_sources)
       ? jsonConfig.disabled_sources
       : ["wellfound", "naukri", "internshala"],
+    enabled_sources: Array.isArray(jsonConfig.enabled_sources) ? jsonConfig.enabled_sources : [],
+    enable_reach:
+      process.env.ENABLE_REACH !== undefined
+        ? process.env.ENABLE_REACH === "true"
+        : Boolean(jsonConfig.enable_reach),
+    grade_thresholds:
+      jsonConfig.grade_thresholds && typeof jsonConfig.grade_thresholds === "object" && !Array.isArray(jsonConfig.grade_thresholds)
+        ? jsonConfig.grade_thresholds
+        : undefined,
+    exclude_keywords: Array.isArray(jsonConfig.exclude_keywords) ? jsonConfig.exclude_keywords : [],
     expected_min_cards: jsonConfig.expected_min_cards,
     experience_years: jsonConfig.experience_years,
     experience_level: jsonConfig.experience_level,

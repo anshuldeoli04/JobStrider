@@ -37,6 +37,17 @@ function normalizeStr(str = "") {
   return String(str).toLowerCase().trim();
 }
 
+function escapeRegExp(str = "") {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function containsTerm(textLower, term) {
+  const normTerm = normalizeStr(term);
+  if (!normTerm || !textLower) return false;
+  const rx = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(normTerm)}(?:$|[^a-z0-9])`, "i");
+  return rx.test(textLower);
+}
+
 export function extractGroundTruth(cvText = "") {
   const text = String(cvText);
   const textLower = text.toLowerCase();
@@ -45,7 +56,7 @@ export function extractGroundTruth(cvText = "") {
   const numberMatches = text.match(/\b\d+(?:\.\d+)?%?\b/g) || [];
   const numbers = new Set(numberMatches);
 
-  // Extract all word tokens (alphanumeric, length >= 2)
+  // Extract all word tokens (splits hyphens/spaces cleanly, preserves c++, node.js, c#)
   const tokenMatches = textLower.match(/[a-z0-9#+.]+/g) || [];
   const tokens = new Set(tokenMatches);
 
@@ -58,8 +69,8 @@ function areSynonyms(a, b) {
   if (normA === normB) return true;
 
   for (const group of TECH_SYNONYMS) {
-    const hasA = group.some((s) => s === normA || normA.includes(s));
-    const hasB = group.some((s) => s === normB || normB.includes(s));
+    const hasA = group.some((s) => s === normA || containsTerm(normA, s));
+    const hasB = group.some((s) => s === normB || containsTerm(normB, s));
     if (hasA && hasB) return true;
   }
   return false;
@@ -69,20 +80,20 @@ export function isSkillGrounded(skill, cvTextLower, groundTruth) {
   const clean = normalizeStr(skill);
   if (!clean) return true;
 
-  // Direct substring match in CV
-  if (cvTextLower.includes(clean)) return true;
+  // Direct word-bounded match in CV
+  if (containsTerm(cvTextLower, clean)) return true;
 
-  // Word-token match in CV
-  const words = clean.split(/[\s,/]+/).filter(Boolean);
+  // Word-token match in CV (splitting consistently on spaces, commas, slashes, and hyphens)
+  const words = clean.split(/[\s,/\-]+/).filter(Boolean);
   if (words.length > 0 && words.every((w) => groundTruth.tokens.has(w))) {
     return true;
   }
 
-  // Synonym match
+  // Synonym match (word-bounded so short tokens like "ai" or "go" do not match "email" or "google")
   for (const group of TECH_SYNONYMS) {
-    if (group.some((s) => s === clean || clean.includes(s))) {
+    if (group.some((s) => s === clean || containsTerm(clean, s))) {
       // Check if any counterpart in this synonym group exists in CV
-      if (group.some((s) => cvTextLower.includes(s) || groundTruth.tokens.has(s))) {
+      if (group.some((s) => containsTerm(cvTextLower, s) || groundTruth.tokens.has(s))) {
         return true;
       }
     }
@@ -95,10 +106,10 @@ export function isEntityGrounded(entity, cvTextLower, groundTruth) {
   const clean = normalizeStr(entity);
   if (!clean) return true;
 
-  if (cvTextLower.includes(clean)) return true;
+  if (containsTerm(cvTextLower, clean)) return true;
 
   // Check if all significant words appear in tokens
-  const words = clean.split(/\s+/).filter((w) => w.length > 2);
+  const words = clean.split(/[\s,/\-]+/).filter((w) => w.length > 2);
   if (words.length > 0 && words.every((w) => groundTruth.tokens.has(w))) {
     return true;
   }

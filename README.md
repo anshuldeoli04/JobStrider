@@ -13,7 +13,7 @@
 ### 📥 One-Click Desktop App (Windows .exe)
 > **Zero setup required.** For job seekers who want to run JobStrider immediately without terminal commands or Node.js:
 > 
-> 🔗 **[Download JobStrider v4.0.0 (.exe)](https://github.com/anshuldeoli04/JobStrider/releases/latest/download/JobStrider-4.0.0-x64.exe)** *(Windows 10/11 x64, 134 MB)*  
+> 🔗 **[Download JobStrider v4.1.0 (.exe)](https://github.com/anshuldeoli04/JobStrider/releases/latest/download/JobStrider-4.1.0-x64.exe)** *(Windows 10/11 x64)*  
 > 🌐 **Interactive Web Overview:** [https://anshuldeoli04.github.io/JobStrider/](https://anshuldeoli04.github.io/JobStrider/)
 
 ---

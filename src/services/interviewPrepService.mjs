@@ -6,6 +6,7 @@
 
 import { callLLM } from "../../llm/llmClient.mjs";
 import { getCompactCVProfile } from "../../llm/evalPrompt.mjs";
+import { safeJsonParse } from "../../llm/jsonUtils.mjs";
 import { sanitizePosting } from "../security/postingGuard.mjs";
 
 /**
@@ -81,8 +82,11 @@ Respond ONLY with valid JSON (no markdown fences, no extra text):
  * @returns {Promise<object>} Parsed interview prep data
  */
 export async function generateInterviewPrep(job, cvText, options = {}) {
-  const compactCV = getCompactCVProfile(cvText) || cvText;
-  const prompt = buildInterviewPrepPrompt(job, compactCV);
+  const fullCvContext =
+    typeof cvText === "string" && cvText.trim().length > 0
+      ? cvText.trim().slice(0, 12000)
+      : getCompactCVProfile(cvText);
+  const prompt = buildInterviewPrepPrompt(job, fullCvContext);
 
   const raw = await callLLM("interview_prep", [{ role: "user", content: prompt }], {
     config: options.config,
@@ -93,12 +97,13 @@ export async function generateInterviewPrep(job, cvText, options = {}) {
   });
 
   const rawText = raw?.text || String(raw);
-  const cleanJson = rawText.replace(/```json\n?|```\n?/g, "").trim();
-  const data = JSON.parse(cleanJson);
+  const data = safeJsonParse(rawText);
 
   return {
     ...data,
     generatedAt: new Date().toISOString(),
+    provider: raw?.provider || null,
+    model: raw?.model || null,
     jobId: job.id || null,
     company: job.company,
     role: job.role,

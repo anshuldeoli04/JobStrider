@@ -73,7 +73,8 @@ function ensureOutputDirs() {
 }
 
 function safeOutputStem(value, fallback = "job") {
-  return path.basename(String(value || fallback))
+  return String(value || fallback)
+    .replace(/[\\/]+/g, "-")
     .replace(/\.\.+/g, "-")
     .replace(/[^a-zA-Z0-9-]+/g, "-")
     .replace(/^-+|-+$/g, "")
@@ -333,9 +334,103 @@ function extractLine(pattern, text) {
   return text.split(/\r?\n/).map((line) => line.trim()).find((line) => pattern.test(line)) || "";
 }
 
+function extractCvSection(cv, headings) {
+  const pattern = headings.join("|");
+  const regex = new RegExp(
+    `(?:^|\\r?\\n)##\\s*(?:${pattern})\\b[^\\r\\n]*(?:\\r?\\n|$)([\\s\\S]*?)(?=\\r?\\n##(?!#)|$)`,
+    "gi"
+  );
+  const blocks = [];
+  for (const match of cv.matchAll(regex)) {
+    if (match[1]?.trim()) blocks.push(match[1].trim());
+  }
+  return blocks.join("\n");
+}
+
+function parseFallbackEducation(cv) {
+  const eduRaw = extractCvSection(cv, ["Education", "Academic\\s+Background"]);
+  const eduLines = eduRaw
+    ? eduRaw.split(/\r?\n/).map((l) => l.replace(/^[-*]\s*/, "").trim()).filter(Boolean)
+    : [];
+  const hasStructured = eduLines.some((l) =>
+    /^(?:institution|university|college|year|cgpa|gpa|grade|percentage)\s*:/i.test(l)
+  );
+  if (hasStructured) {
+    const degreeLine =
+      eduLines.find((l) => !/^(?:institution|university|college|year|cgpa|gpa|grade|percentage)\s*:/i.test(l)) ||
+      "Education";
+    const instLine = eduLines.find((l) => /^(?:institution|university|college)\s*:/i.test(l)) || "";
+    const metaLine = eduLines.find((l) => /^(?:year|cgpa|gpa|grade|percentage)\s*:/i.test(l)) || "";
+    const yearMatch = metaLine.match(/year\s*:\s*([^|]+)/i);
+    const gradeMatch = metaLine.match(/(?:cgpa|gpa|grade|percentage)\s*:\s*([^|]+)/i);
+    return [{
+      degree: degreeLine.replace(/\*\*/g, "").trim(),
+      institution: instLine.replace(/^(?:institution|university|college)\s*:\s*/i, "").trim(),
+      year: yearMatch ? yearMatch[1].trim() : "",
+      grade: gradeMatch ? gradeMatch[1].trim() : "",
+    }];
+  }
+  return eduLines.slice(0, 2).map((line) => ({
+    degree: line.replace(/\*\*/g, "").trim(),
+    institution: "",
+    year: "",
+    grade: "",
+  }));
+}
+
+function parseFallbackExperience(cv) {
+  const expRaw = extractCvSection(cv, [
+    "Work\\s+Experience",
+    "Professional\\s+Experience",
+    "Internships?",
+    "Experience",
+  ]);
+  if (!expRaw) return [];
+
+  const useHeadingSplit = /^###\s+/m.test(expRaw);
+  const chunks = useHeadingSplit
+    ? expRaw.split(/(?=(?:^|\r?\n)###\s+)/)
+    : expRaw.split(/(?=(?:^|\r?\n)[-*]\s+(?:\*\*|[^:\n]{3,}\s+(?:[-–—|]|at)\s+))/i);
+
+  const experience = [];
+  for (const chunk of chunks.map((c) => c.trim()).filter(Boolean).slice(0, 4)) {
+    const chunkLines = chunk.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (!chunkLines.length) continue;
+    const header = chunkLines[0].replace(/^###\s+|^[-*]\s+/, "").replace(/\*\*/g, "").trim();
+    let title = header;
+    let company = "";
+    const sepMatch = header.match(/^(.+?)\s+(?:[-–—|]|at)\s+(.+)$/i);
+    if (sepMatch) {
+      title = sepMatch[1].trim();
+      company = sepMatch[2].trim();
+    }
+    let duration = "";
+    const expBullets = [];
+    for (const line of chunkLines.slice(1)) {
+      const cleanLine = line.replace(/^[-*]\s+/, "").trim();
+      if (/^duration\s*:/i.test(cleanLine)) {
+        duration = cleanLine.replace(/^duration\s*:\s*/i, "").trim();
+      } else if (cleanLine) {
+        expBullets.push(cleanLine);
+      }
+    }
+    experience.push({ title, company, duration, bullets: expBullets.slice(0, 5) });
+  }
+  return experience;
+}
+
 function buildFallbackResumeData(cv, jobContext) {
   const lines = cv.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const name = lines.find((line) => !line.startsWith("#") && !line.includes("@") && line.length <= 80) || "Resume";
+  const headingNameLine = lines.find((line) => /^#\s+[^#]/.test(line));
+  const plainNameLine = lines.find(
+    (line) =>
+      !line.startsWith("#") &&
+      !line.includes("@") &&
+      !/^https?:\/\//i.test(line) &&
+      !/linkedin\.com|github\.com/i.test(line) &&
+      line.length <= 80
+  );
+  const name = (headingNameLine ? headingNameLine.replace(/^#+\s*/, "") : plainNameLine) || "Resume";
   const email = cv.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] || "";
   const phone = cv.match(/(?:\+91[-\s]?)?[6-9]\d{9}/)?.[0] || "";
   const linkedin = extractLine(/linkedin\.com/i, cv).replace(/^[-*#\s]+/, "");
@@ -346,13 +441,19 @@ function buildFallbackResumeData(cv, jobContext) {
     "Target Role";
   const skillWords = [
     "JavaScript", "TypeScript", "React", "Node.js", "Express", "Python", "Java", "SQL", "MySQL",
-    "MongoDB", "AWS", "Docker", "Machine Learning", "AI", "REST", "Git", "HTML", "CSS"
-  ].filter((skill) => new RegExp(skill.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(cv));
-  const bullets = lines
+    "PostgreSQL", "MongoDB", "AWS", "Docker", "Machine Learning", "AI", "REST", "Git", "HTML", "CSS"
+  ].filter((skill) => {
+    const escaped = skill.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?:^|[^A-Za-z0-9])${escaped}(?:$|[^A-Za-z0-9])`, "i").test(cv);
+  });
+  const projectsRaw = extractCvSection(cv, ["Projects", "Key\\s+Projects", "Academic\\s+Projects"]);
+  const bullets = (projectsRaw ? projectsRaw.split(/\r?\n/).map((l) => l.trim()) : lines)
     .filter((line) => /^[-*]/.test(line))
     .map((line) => line.replace(/^[-*]\s*/, ""))
     .filter((line) => line.length > 12)
     .slice(0, 8);
+  const education = parseFallbackEducation(cv);
+  const experience = parseFallbackExperience(cv);
 
   return {
     name,
@@ -362,16 +463,32 @@ function buildFallbackResumeData(cv, jobContext) {
     linkedin,
     github,
     location: "India",
-    summary: `Candidate profile prepared for ${targetRole}. Gemini was unavailable, so this fallback resume preserves verified CV facts without fabricating experience.`,
+    summary: `Software engineering candidate prepared for ${targetRole}, highlighting verified technical skills and project experience.`,
     skills: skillWords.length ? [{ category: "Core", items: skillWords, hot_items: skillWords.slice(0, 5) }] : [],
-    experience: [],
+    experience,
     projects: bullets.length ? [{ name: "Relevant CV Highlights", tech: "", bullets }] : [],
-    education: [],
+    education,
     certifications: [],
     achievements: [],
-    changes_made: ["Gemini unavailable; generated conservative fallback from existing CV only."],
+    changes_made: ["Generated conservative resume layout directly from verified CV facts."],
     keywords_injected: skillWords.slice(0, 8),
   };
+}
+
+function buildJobContextFromApp(app) {
+  const jdText = String(app.content || app.description || "").trim();
+  const lines = [
+    `Company: ${app.company}`,
+    `Role: ${app.role}`,
+    `Location: ${app.location || "India"}`,
+    `Gaps to address: ${(app.gaps || []).join(", ")}`,
+    `Strengths to highlight: ${(app.strengths || []).join(", ")}`,
+    `Fit summary: ${app.fit_summary || ""}`,
+  ];
+  if (jdText) {
+    lines.push(`Job Description:\n${jdText.slice(0, 12000)}`);
+  }
+  return lines.join("\n");
 }
 
 function getResumeTemplate() {
@@ -408,7 +525,7 @@ async function main() {
 
   const args = process.argv.slice(2);
   const nonInteractive = args.includes("--non-interactive");
-  const jobIdArg = args.find((a) => a.startsWith("--job-id="))?.split("=")[1];
+  const jobIdArg = args.find((a) => a.startsWith("--job-id="))?.slice("--job-id=".length);
   const jdFileArg = args.find((a) => a.startsWith("--jd-file="))?.slice("--jd-file=".length);
 
   if (jobIdArg) {
@@ -417,7 +534,7 @@ async function main() {
       console.error(`[ERROR] Job ID ${jobIdArg} not found.`);
       process.exit(1);
     }
-    jobContext = `Company: ${app.company}\nRole: ${app.role}\nLocation: ${app.location || "India"}\nGaps to address: ${(app.gaps || []).join(", ")}\nStrengths to highlight: ${(app.strengths || []).join(", ")}\nFit summary: ${app.fit_summary || ""}`;
+    jobContext = buildJobContextFromApp(app);
     jobLabel = safeOutputStem(`${app.company}_${app.role}`);
   } else if (jdFileArg) {
     if (!fs.existsSync(jdFileArg)) {
@@ -448,7 +565,7 @@ async function main() {
         console.error("[ERROR] Invalid.");
         process.exit(1);
       }
-      jobContext = `Company: ${sel.company}\nRole: ${sel.role}\nLocation: ${sel.location || "India"}\nGaps: ${(sel.gaps || []).join(", ")}\nStrengths: ${(sel.strengths || []).join(", ")}\nFit summary: ${sel.fit_summary || ""}`;
+      jobContext = buildJobContextFromApp(sel);
       jobLabel = safeOutputStem(`${sel.company}_${sel.role}`);
     } else {
       jobContext = await getMultiline("\nPaste Job Description:");

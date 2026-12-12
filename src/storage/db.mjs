@@ -8,6 +8,18 @@ import { canonicalizeUrl, jobKey } from "../../jobIdentity.mjs";
 let _dbInstance = null;
 let _currentDbPath = null;
 
+export function closeDatabase() {
+  if (_dbInstance) {
+    try {
+      _dbInstance.close();
+    } catch (err) {
+      console.warn("[db] Failed to close database:", err?.message || err);
+    }
+    _dbInstance = null;
+    _currentDbPath = null;
+  }
+}
+
 export function getDatabase() {
   const dir = getDataDir();
   if (!fs.existsSync(dir)) {
@@ -20,7 +32,11 @@ export function getDatabase() {
   }
 
   if (_dbInstance) {
-    try { _dbInstance.close(); } catch {}
+    try {
+      _dbInstance.close();
+    } catch (err) {
+      console.warn("[db] Failed to close previous database connection:", err?.message || err);
+    }
   }
 
   const db = new Database(dbPath, { timeout: 10000 });
@@ -85,7 +101,9 @@ function migrateFromJsonIfEmpty(db) {
       if (Array.isArray(data) && data.length > 0) {
         saveScanResultsToDb(data, false);
       }
-    } catch {}
+    } catch (err) {
+      console.warn("[db] Failed to migrate scan results from JSON:", err?.message || err);
+    }
   }
 
   const appCount = db.prepare("SELECT COUNT(*) AS count FROM applications").get().count;
@@ -95,7 +113,9 @@ function migrateFromJsonIfEmpty(db) {
       if (Array.isArray(data) && data.length > 0) {
         saveApplicationsToDb(data, false);
       }
-    } catch {}
+    } catch (err) {
+      console.warn("[db] Failed to migrate applications from JSON:", err?.message || err);
+    }
   }
 }
 
@@ -103,7 +123,12 @@ export function loadScanResultsFromDb() {
   const db = getDatabase();
   const rows = db.prepare("SELECT raw_data FROM scan_results ORDER BY created_at DESC").all();
   return rows.map((r) => {
-    try { return JSON.parse(r.raw_data); } catch { return null; }
+    try {
+      return JSON.parse(r.raw_data);
+    } catch (err) {
+      console.warn("[db] Failed to parse scan_results row:", err?.message || err);
+      return null;
+    }
   }).filter(Boolean);
 }
 
@@ -146,8 +171,11 @@ export function saveScanResultsToDb(results = [], syncDiskJson = true) {
 
   if (syncDiskJson) {
     try {
-      writeJsonFileAtomic(SCAN_RESULTS_FILE, results);
-    } catch {}
+      const all = loadScanResultsFromDb();
+      writeJsonFileAtomic(SCAN_RESULTS_FILE, all);
+    } catch (err) {
+      console.warn("[db] Failed to sync scan results JSON:", err?.message || err);
+    }
   }
 }
 
@@ -155,7 +183,12 @@ export function loadApplicationsFromDb() {
   const db = getDatabase();
   const rows = db.prepare("SELECT raw_data FROM applications ORDER BY created_at DESC").all();
   return rows.map((r) => {
-    try { return JSON.parse(r.raw_data); } catch { return null; }
+    try {
+      return JSON.parse(r.raw_data);
+    } catch (err) {
+      console.warn("[db] Failed to parse applications row:", err?.message || err);
+      return null;
+    }
   }).filter(Boolean);
 }
 
@@ -168,13 +201,17 @@ export function saveApplicationsToDb(applications = [], syncDiskJson = true) {
       @id, @company, @role, @location, @grade, @score, @status, @url, @created_at, @updated_at, @raw_data
     )
   `);
+  const deleteStmt = db.prepare("DELETE FROM applications WHERE id = ?");
 
   const now = Date.now();
   const tx = db.transaction((apps) => {
+    const keepIds = new Set();
     for (const app of apps) {
       if (!app || !app.id) continue;
+      const idStr = String(app.id);
+      keepIds.add(idStr);
       insert.run({
-        id: String(app.id),
+        id: idStr,
         company: app.company || "",
         role: app.role || "",
         location: app.location || "",
@@ -182,40 +219,81 @@ export function saveApplicationsToDb(applications = [], syncDiskJson = true) {
         score: typeof app.score === "number" ? app.score : null,
         status: app.status || "evaluated",
         url: app.url || app.apply_url || "",
-        created_at: Number(app.created_at || app.evaluated_at) || now,
+        created_at: Number(app.created_at) || Date.parse(app.evaluated_at || app.timestamp || "") || now,
         updated_at: now,
         raw_data: JSON.stringify(app),
       });
+    }
+
+    // Reconcile deleted rows so removed applications do not resurrect on reload
+    const existingRows = db.prepare("SELECT id FROM applications").all();
+    for (const row of existingRows) {
+      if (!keepIds.has(String(row.id))) {
+        deleteStmt.run(row.id);
+      }
     }
   });
   tx(applications);
 
   if (syncDiskJson) {
     try {
-      writeJsonFileAtomic(APPLICATIONS_FILE, applications);
-    } catch {}
+      const all = loadApplicationsFromDb();
+      writeJsonFileAtomic(APPLICATIONS_FILE, all);
+    } catch (err) {
+      console.warn("[db] Failed to sync applications JSON:", err?.message || err);
+    }
   }
 }
 
 export function upsertApplicationToDb(application = {}, syncDiskJson = true) {
   if (!application || !application.id) return null;
   const db = getDatabase();
-  const existing = db.prepare("SELECT raw_data FROM applications WHERE id = ?").get(String(application.id));
+  const idStr = String(application.id);
+  const now = Date.now();
 
-  let merged = { ...application };
-  if (existing) {
-    try {
-      merged = { ...JSON.parse(existing.raw_data), ...application, updated_at: Date.now() };
-    } catch {}
-  }
+  const insert = db.prepare(`
+    INSERT OR REPLACE INTO applications (
+      id, company, role, location, grade, score, status, url, created_at, updated_at, raw_data
+    ) VALUES (
+      @id, @company, @role, @location, @grade, @score, @status, @url, @created_at, @updated_at, @raw_data
+    )
+  `);
 
-  saveApplicationsToDb([merged], false);
+  const upsertTx = db.transaction(() => {
+    const existing = db.prepare("SELECT raw_data FROM applications WHERE id = ?").get(idStr);
+    let merged = { ...application, updated_at: now };
+    if (existing) {
+      try {
+        merged = { ...JSON.parse(existing.raw_data), ...application, updated_at: now };
+      } catch (err) {
+        console.warn("[db] Failed to parse existing application row during upsert:", err?.message || err);
+      }
+    }
+    insert.run({
+      id: idStr,
+      company: merged.company || "",
+      role: merged.role || "",
+      location: merged.location || "",
+      grade: merged.grade || null,
+      score: typeof merged.score === "number" ? merged.score : null,
+      status: merged.status || "evaluated",
+      url: merged.url || merged.apply_url || "",
+      created_at: Number(merged.created_at) || Date.parse(merged.evaluated_at || merged.timestamp || "") || now,
+      updated_at: now,
+      raw_data: JSON.stringify(merged),
+    });
+    return merged;
+  });
+
+  const merged = upsertTx.immediate();
 
   if (syncDiskJson) {
-    const all = loadApplicationsFromDb();
     try {
+      const all = loadApplicationsFromDb();
       writeJsonFileAtomic(APPLICATIONS_FILE, all);
-    } catch {}
+    } catch (err) {
+      console.warn("[db] Failed to sync applications JSON after upsert:", err?.message || err);
+    }
   }
 
   return merged;

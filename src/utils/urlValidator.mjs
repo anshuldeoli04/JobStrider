@@ -76,13 +76,49 @@ export function isPrivateOrReservedIpv6(ip) {
   // Unspecified address
   if (normalized === "::" || normalized === "0:0:0:0:0:0:0:0") return true;
 
-  // IPv4-mapped IPv6 address (::ffff:192.168.1.1)
-  if (normalized.startsWith("::ffff:")) {
-    const rawIpv4 = normalized.slice(7);
-    if (net.isIPv4(rawIpv4)) {
-      return isPrivateOrReservedIpv4(rawIpv4);
+  // IPv4-mapped IPv6 address (dotted ::ffff:192.168.1.1 OR hex ::ffff:7f00:1 / 0:0:0:0:0:ffff:7f00:1)
+  const v4MappedMatch = normalized.match(/^(?:0:0:0:0:0|::):?ffff:(.+)$/);
+  if (v4MappedMatch) {
+    const tail = v4MappedMatch[1];
+    if (net.isIPv4(tail)) {
+      return isPrivateOrReservedIpv4(tail);
+    }
+    const hexParts = tail.split(":");
+    if (hexParts.length === 2 && hexParts.every((p) => /^[0-9a-f]{1,4}$/.test(p))) {
+      const hi = parseInt(hexParts[0], 16);
+      const lo = parseInt(hexParts[1], 16);
+      const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isPrivateOrReservedIpv4(ipv4);
     }
   }
+
+  // NAT64 (64:ff9b::/96, 64:ff9b:1::/48)
+  // On DNS64/NAT64 networks (common on Indian ISPs like Jio/Airtel), public IPv4 targets
+  // get synthesized into 64:ff9b::<IPv4>. Extract embedded IPv4 and validate it.
+  if (normalized.startsWith("64:ff9b:")) {
+    const parts = normalized.split(":");
+    // Check if the tail is dotted IPv4: e.g. 64:ff9b::54.148.241.189
+    const lastPart = parts[parts.length - 1];
+    if (net.isIPv4(lastPart)) {
+      return isPrivateOrReservedIpv4(lastPart);
+    }
+    // Check hex IPv4 format: e.g. 64:ff9b::3694:f1bd
+    // The last two 16-bit words encode the 32-bit IPv4 address
+    if (parts.length >= 2) {
+      const p1 = parts[parts.length - 2];
+      const p2 = parts[parts.length - 1];
+      if (/^[0-9a-f]{1,4}$/i.test(p1) && /^[0-9a-f]{1,4}$/i.test(p2)) {
+        const hi = parseInt(p1, 16);
+        const lo = parseInt(p2, 16);
+        const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        return isPrivateOrReservedIpv4(ipv4);
+      }
+    }
+    return true;
+  }
+
+  // 6to4: 2002::/16
+  if (normalized.startsWith("2002:")) return true;
 
   // IPv6 unique local addresses: fc00::/7 (fc00:: to fdff::)
   if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
@@ -144,7 +180,10 @@ export async function validateSafeUrl(targetUrl, options = {}) {
     };
   }
 
-  const hostname = parsed.hostname.toLowerCase();
+  const rawHostname = parsed.hostname.toLowerCase();
+  const hostname = rawHostname.startsWith("[") && rawHostname.endsWith("]")
+    ? rawHostname.slice(1, -1)
+    : rawHostname;
   if (!hostname) {
     return { safe: false, valid: false, reason: "Hostname is missing" };
   }

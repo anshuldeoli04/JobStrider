@@ -54,20 +54,57 @@ console.log('\n🚀 Starting services...');
 console.log('👉 Dashboard will be available at: http://localhost:3000');
 console.log('👉 Press Ctrl + C to stop both servers at any time.\n');
 
-const shutdown = () => {
-  console.log('\n🛑 Shutting down JobStrider cockpit...');
-  try { serverProc.kill(); } catch {}
-  try { viteProc.kill(); } catch {}
-  process.exit(0);
+const killTree = (proc) => {
+  if (!proc || !proc.pid) return;
+  try {
+    if (isWindows) {
+      spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    } else {
+      proc.kill('SIGTERM');
+    }
+  } catch {}
 };
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+let isShuttingDown = false;
+
+const shutdown = (exitCode = 0) => {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  console.log('\n🛑 Shutting down JobStrider cockpit...');
+  killTree(serverProc);
+  killTree(viteProc);
+  setTimeout(() => process.exit(exitCode), 250);
+};
+
+serverProc.on('exit', (code) => {
+  if (isShuttingDown) return;
+  if (code && code !== 0) {
+    console.error(`\n❌ Backend bridge exited with code ${code}. Stopping frontend...`);
+    isShuttingDown = true;
+    killTree(viteProc);
+    process.exit(code);
+  }
+});
+
+viteProc.on('exit', (code) => {
+  if (isShuttingDown) return;
+  if (code && code !== 0) {
+    console.error(`\n❌ Frontend Vite server exited with code ${code}. Stopping backend...`);
+    isShuttingDown = true;
+    killTree(serverProc);
+    process.exit(code);
+  }
+});
+
+process.on('SIGINT', () => shutdown(0));
+process.on('SIGTERM', () => shutdown(0));
 
 serverProc.on('error', (err) => {
   console.error('Failed to launch backend bridge:', err.message);
+  shutdown(1);
 });
 
 viteProc.on('error', (err) => {
   console.error('Failed to launch frontend:', err.message);
+  shutdown(1);
 });

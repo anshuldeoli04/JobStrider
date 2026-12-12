@@ -14,8 +14,10 @@ function getStoredColorScheme() {
 
 export default function SettingsView() {
   const config = useAppStore((state) => state.config);
+  const usage = useAppStore((state) => state.usage);
   const saveConfig = useAppStore((state) => state.saveConfig);
   const testApiKey = useAppStore((state) => state.testApiKey);
+  const testGroqKey = useAppStore((state) => state.testGroqKey);
   const resetWorkspace = useAppStore((state) => state.resetWorkspace);
   const pushToast = useAppStore((state) => state.pushToast);
 
@@ -33,6 +35,13 @@ export default function SettingsView() {
   const [newApiKey, setNewApiKey] = useState('');
   const [testingKey, setTestingKey] = useState(false);
   const [testResult, setTestResult] = useState(null);
+  const [groqModel, setGroqModel] = useState(config?.groq_model || 'openai/gpt-oss-120b');
+  const [newGroqKey, setNewGroqKey] = useState('');
+  const [groqPrescreenEnabled, setGroqPrescreenEnabled] = useState(config?.groq_prescreen_enabled ?? true);
+  const [allowGroqScoringFallback, setAllowGroqScoringFallback] = useState(Boolean(config?.allow_groq_scoring_fallback));
+  const [testingGroq, setTestingGroq] = useState(false);
+  const [groqTestResult, setGroqTestResult] = useState(null);
+  const [groqModels, setGroqModels] = useState([]);
   const [saving, setSaving] = useState(false);
 
   const [isResetDialogOpen, setIsResetDialogOpen] = useState(false);
@@ -47,6 +56,8 @@ export default function SettingsView() {
   const locsId = useId();
   const keyId = useId();
   const modelId = useId();
+  const groqKeyId = useId();
+  const groqModelId = useId();
 
   useEffect(() => {
     setName(config?.name || '');
@@ -55,6 +66,9 @@ export default function SettingsView() {
     setTargetRoles((config?.target_roles || []).join(', '));
     setTargetLocations((config?.target_locations || []).join(', '));
     setGeminiModel(config?.gemini_model || 'gemini-2.5-flash');
+    setGroqModel(config?.groq_model || 'openai/gpt-oss-120b');
+    setGroqPrescreenEnabled(config?.groq_prescreen_enabled ?? true);
+    setAllowGroqScoringFallback(Boolean(config?.allow_groq_scoring_fallback));
   }, [config]);
 
   useEffect(() => {
@@ -94,6 +108,15 @@ export default function SettingsView() {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    const rawCtc = String(expectedCtc || '').trim();
+    if (rawCtc && Number.isFinite(Number(rawCtc)) && Number(rawCtc) < 0) {
+      pushToast({ type: 'error', title: 'Invalid salary', message: 'Expected Salary (LPA) cannot be negative.' });
+      return;
+    }
+    if (newApiKey.trim() && /YOUR_GEMINI_API_KEY/i.test(newApiKey.trim())) {
+      pushToast({ type: 'error', title: 'Invalid API key', message: 'Please enter your real Google Gemini API key.' });
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
@@ -101,6 +124,9 @@ export default function SettingsView() {
         experience_level: experienceLevel,
         expected_ctc_lpa: expectedCtc,
         gemini_model: geminiModel,
+        groq_model: groqModel,
+        groq_prescreen_enabled: groqPrescreenEnabled,
+        allow_groq_scoring_fallback: allowGroqScoringFallback,
         target_roles: targetRoles
           .split(',')
           .map((s) => s.trim())
@@ -113,12 +139,36 @@ export default function SettingsView() {
       if (newApiKey.trim()) {
         payload.gemini_api_key = newApiKey.trim();
       }
+      if (newGroqKey.trim()) {
+        payload.groq_api_key = newGroqKey.trim();
+      }
       await saveConfig(payload);
       setNewApiKey('');
+      setNewGroqKey('');
     } catch (err) {
       pushToast({ type: 'error', title: 'Save failed', message: err?.response?.data?.error || err.message });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestGroqKey = async () => {
+    setTestingGroq(true);
+    setGroqTestResult(null);
+    try {
+      const res = await testGroqKey({
+        ...(newGroqKey.trim() ? { api_key: newGroqKey.trim() } : {})
+      });
+      const models = Array.isArray(res?.models) ? res.models : [];
+      setGroqModels(models);
+      setGroqTestResult({
+        ok: true,
+        message: models.length ? `Connected (${models.length} active models available)` : 'Connected (OK)'
+      });
+    } catch (err) {
+      setGroqTestResult({ ok: false, message: err?.response?.data?.error || err.message });
+    } finally {
+      setTestingGroq(false);
     }
   };
 
@@ -261,9 +311,14 @@ export default function SettingsView() {
 
         <section className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 14 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <Key size={19} style={{ color: 'var(--success)' }} />
-              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Google AI Connection</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Key size={19} style={{ color: 'var(--success)' }} />
+                <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>Google AI Connection</h3>
+              </div>
+              <span className="pill" style={{ cursor: 'default' }}>
+                Today: {usage?.today ?? 0} / {usage?.limit_estimate ?? 250}
+              </span>
             </div>
 
             <div className="field-group">
@@ -292,8 +347,8 @@ export default function SettingsView() {
                 onChange={(e) => setGeminiModel(e.target.value)}
               >
                 <option value="gemini-2.5-flash">Fast &amp; Free (Gemini 2.5 Flash)</option>
-                <option value="gemini-1.5-flash">Balanced &amp; Steady (Gemini 1.5 Flash)</option>
-                <option value="gemini-1.5-pro">Deep Reasoning (Gemini 1.5 Pro)</option>
+                <option value="gemini-2.5-pro">Deep Reasoning (Gemini 2.5 Pro)</option>
+                <option value="gemini-2.0-flash">Balanced Fallback (Gemini 2.0 Flash)</option>
               </select>
             </div>
 
@@ -309,6 +364,120 @@ export default function SettingsView() {
               {testingKey ? <Loader2 size={15} className="spin-animation" /> : null}
               <span>{testingKey ? 'Testing...' : 'Test Connection'}</span>
             </button>
+            <button type="submit" className="btn btn-primary" disabled={saving} style={{ marginInlineStart: 'auto' }}>
+              {saving ? <Loader2 size={15} className="spin-animation" /> : <CheckCircle2 size={15} />}
+              <span>{saving ? 'Saving...' : 'Save Preferences'}</span>
+            </button>
+          </div>
+        </section>
+
+        {/* Secondary Provider: Groq Free Tier */}
+        <section className="card" style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <Key size={19} style={{ color: 'var(--accent)' }} />
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>
+                  Secondary AI Helper (Groq Free Tier)
+                </h3>
+                <p style={{ margin: '2px 0 0', fontSize: '0.82rem', color: 'var(--text-soft)' }}>
+                  Filters clear job mismatches in Stage 1 and handles interview prep / helper tasks so Gemini quota stays reserved for accurate grading.
+                </p>
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span className="pill" style={{ cursor: 'default' }}>
+                Gemini today: {usage?.today ?? 0} / {usage?.limit_estimate ?? 250}
+              </span>
+              <span className={`pill ${config?.has_groq_key ? 'pill-success' : ''}`} style={{ cursor: 'default' }}>
+                {config?.has_groq_key
+                  ? `Saved (${usage?.groq_today || 0} calls today • ${usage?.gemini_saved || 0} Gemini saved)`
+                  : 'Optional'}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid-2" style={{ gap: 12 }}>
+            <div className="field-group">
+              <label htmlFor={groqKeyId} className="field-label">Groq API Key</label>
+              <span className="field-hint">
+                {config?.has_groq_key ? `Active key: ${config.masked_groq_key}` : 'Get a free key at console.groq.com/keys'}
+              </span>
+              <input
+                id={groqKeyId}
+                type="password"
+                className="input"
+                autoComplete="off"
+                placeholder={config?.has_groq_key ? 'Paste a new key to replace existing' : 'Paste gsk_... key here'}
+                value={newGroqKey}
+                onChange={(e) => setNewGroqKey(e.target.value)}
+                style={{ fontFamily: 'var(--font-mono)' }}
+              />
+            </div>
+
+            <div className="field-group">
+              <label htmlFor={groqModelId} className="field-label">Groq Model</label>
+              <span className="field-hint">
+                Recommended active free models: openai/gpt-oss-120b, qwen/qwen3.8-27b
+              </span>
+              <input
+                id={groqModelId}
+                type="text"
+                className="input"
+                list="cockpit-groq-models"
+                value={groqModel}
+                onChange={(e) => setGroqModel(e.target.value)}
+                style={{ fontFamily: 'var(--font-mono)' }}
+              />
+              <datalist id="cockpit-groq-models">
+                {(groqModels.length ? groqModels : ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b']).map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontSize: '0.88rem' }}>
+              <input
+                type="checkbox"
+                checked={groqPrescreenEnabled}
+                onChange={(e) => setGroqPrescreenEnabled(e.target.checked)}
+                style={{ width: 17, height: 17 }}
+              />
+              <span>Use Groq for Stage-1 pre-screening in batch scans (saves Gemini daily quota)</span>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontSize: '0.88rem' }}>
+              <input
+                type="checkbox"
+                checked={allowGroqScoringFallback}
+                onChange={(e) => setAllowGroqScoringFallback(e.target.checked)}
+                style={{ width: 17, height: 17 }}
+              />
+              <span>Allow Groq fallback for job grading if Gemini daily quota is exhausted (marked for Gemini recheck)</span>
+            </label>
+          </div>
+
+          {groqTestResult && (
+            <div role="status" className={`pill ${groqTestResult.ok ? 'pill-success' : 'pill-danger'}`} style={{ cursor: 'default' }}>
+              {groqTestResult.message}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button type="button" className="btn btn-secondary" onClick={handleTestGroqKey} disabled={testingGroq}>
+              {testingGroq ? <Loader2 size={15} className="spin-animation" /> : null}
+              <span>{testingGroq ? 'Testing...' : 'Test Groq Connection'}</span>
+            </button>
+            <a
+              href="https://console.groq.com/keys"
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-secondary"
+              style={{ textDecoration: 'none' }}
+            >
+              Get Free Groq Key
+            </a>
             <button type="submit" className="btn btn-primary" disabled={saving} style={{ marginInlineStart: 'auto' }}>
               {saving ? <Loader2 size={15} className="spin-animation" /> : <CheckCircle2 size={15} />}
               <span>{saving ? 'Saving...' : 'Save Preferences'}</span>

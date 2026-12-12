@@ -20,9 +20,22 @@ export default function ModalDialog({
     if (!dialog) return;
 
     if (open && !dialog.open) {
-      dialog.showModal();
+      try {
+        dialog.showModal();
+      } catch {}
+      const toastLayer = document.querySelector('.toast-viewport[popover]');
+      if (toastLayer && typeof toastLayer.showPopover === 'function') {
+        try {
+          if (toastLayer.matches(':popover-open')) {
+            toastLayer.hidePopover();
+            toastLayer.showPopover();
+          }
+        } catch {}
+      }
     } else if (!open && dialog.open) {
-      dialog.close();
+      try {
+        dialog.close();
+      } catch {}
     }
   }, [open]);
 
@@ -106,10 +119,9 @@ export default function ModalDialog({
         </div>
         <button
           type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={() => dialogRef.current?.close()}
+          className="btn btn-ghost btn-sm modal-close"
+          onClick={handleClose}
           aria-label="Close dialog"
-          style={{ minWidth: 38, padding: '6px' }}
         >
           <X size={18} />
         </button>

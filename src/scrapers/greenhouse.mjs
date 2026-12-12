@@ -5,6 +5,7 @@ import {
   getCompanySlugs,
   companyFailureReason,
   pushIfExperienceFit,
+  stripHtml,
 } from "../services/jobFilterService.mjs";
 import { passesAutoQuickFilter } from "../../scan-evaluate.mjs";
 import logger from "../../logger.mjs";
@@ -16,7 +17,7 @@ export class GreenhouseScraper extends BaseScraper {
 
   async scan(companies, keywords, config, experienceProfile) {
     const results = [];
-    const ghCompanies = companies.filter((c) => c.type === "greenhouse");
+    const ghCompanies = companies.filter((c) => c.type === "greenhouse" && !c.disabled);
     const stats = {
       total: ghCompanies.length,
       success: 0,
@@ -30,6 +31,7 @@ export class GreenhouseScraper extends BaseScraper {
     logger.info(`\nGreenhouse API - ${ghCompanies.length} companies`);
 
     for (const company of ghCompanies) {
+      if (company.disabled) continue;
       try {
         logger.info(`   ${company.name}...`);
         let data = null;
@@ -62,15 +64,17 @@ export class GreenhouseScraper extends BaseScraper {
           if (job.absolute_url && !isJobUrlValid(job.absolute_url)) return false;
 
           const titleLower = title.toLowerCase();
-          const kwMatch =
-            keywords.some((kw) => titleLower.includes(kw.toLowerCase())) ||
-            passesAutoQuickFilter({ role: title }, config);
+          const kwMatch = config?.custom_keywords
+            ? keywords.some((kw) => titleLower.includes(kw.toLowerCase()))
+            : (keywords.some((kw) => titleLower.includes(kw.toLowerCase())) ||
+               passesAutoQuickFilter({ role: title }, config));
 
           const locName = job.location?.name || "";
           const locMatch = isLocationFit(locName, config);
           return kwMatch && locMatch;
         });
 
+        const beforeCount = results.length;
         matched.forEach((job) => {
           pushIfExperienceFit(results, {
             source: "greenhouse",
@@ -79,15 +83,16 @@ export class GreenhouseScraper extends BaseScraper {
             location: job.location?.name || null,
             url: job.absolute_url,
             posted: job.updated_at,
-            content: job.content,
+            content: stripHtml(job.content || ""),
             scanned_at: new Date().toISOString(),
             status: "new",
           }, experienceProfile, config);
         });
-        stats.matched += matched.length;
+        const addedCount = results.length - beforeCount;
+        stats.matched += addedCount;
 
         logger.info(
-          `   ${matched.length} matching jobs${usedSlug !== company.slug ? ` via ${usedSlug}` : ""} (${jobs.length} total)`
+          `   ${addedCount} matching jobs${usedSlug !== company.slug ? ` via ${usedSlug}` : ""} (${jobs.length} total)`
         );
       } catch (e) {
         this.recordFailure(stats, e);

@@ -10,17 +10,19 @@ import { fileURLToPath } from "url";
 import readline from "readline";
 import {
   REPORTS_DIR,
+  applicationsMatch,
   backupIfNeeded,
   generateApplicationId,
   getExperienceProfile,
+  loadApplications,
   loadConfig,
   loadCVWithCache,
   sanitizeFileStem,
   upsertApplication,
   validateEvaluation,
 } from "./config-utils.mjs";
-import { callLLM } from "./llm/llmClient.mjs";
-import { buildDeepEvaluationPrompt } from "./llm/evalPrompt.mjs";
+import { callLLM, hasGroqConfigured } from "./llm/llmClient.mjs";
+import { buildDeepEvaluationPrompt, buildSecondOpinionPrompt, getCompactCVProfile } from "./llm/evalPrompt.mjs";
 import { safeJsonParse } from "./llm/jsonUtils.mjs";
 import { logger } from "./logger.mjs";
 
@@ -59,7 +61,7 @@ async function getMultilineInput(prompt) {
 
 function displayResult(result) {
   const gradeColors = { A: "[A]", B: "[B]", C: "[C]", D: "[D]", F: "[F]" };
-  const verdictIcon = { "Apply Now": "[OK]", "Apply With Prep": "[PREP]", "Apply Carefully": "[WARN]", Skip: "[SKIP]" };
+  const verdictIcon = { "Apply Now": "[OK]", "Apply with Prep": "[PREP]", "Apply Carefully": "[WARN]", Skip: "[SKIP]" };
 
   logger.info("\n" + "=".repeat(60));
   logger.info(`${gradeColors[result.grade] || "[ ]"} GRADE: ${result.grade}  |  SCORE: ${result.score}/10`);
@@ -96,8 +98,21 @@ function displayResult(result) {
   logger.info("=".repeat(60));
 }
 
-function saveReport(result, jobUrl = "") {
-  const id = generateApplicationId();
+function saveReport(result, jobUrl = "", jobDescription = "") {
+  const candidateIdentity = {
+    company: result.company,
+    role: result.role,
+    location: result.location,
+    url: jobUrl || null,
+    apply_url: jobUrl || null,
+  };
+  const existing = loadApplications().find((app) => applicationsMatch(app, candidateIdentity));
+  const preservedStatus =
+    existing?.status &&
+    !["new", "pending", "evaluated", "failed", "error"].includes(String(existing.status).toLowerCase())
+      ? existing.status
+      : "evaluated";
+  const id = existing?.id || generateApplicationId();
   const timestamp = new Date().toISOString();
   const reportDir = REPORTS_DIR;
   fs.mkdirSync(reportDir, { recursive: true });
@@ -138,6 +153,7 @@ ${result.action_items?.map((a, i) => `${i + 1}. ${a}`).join("\n")}
 `;
   fs.writeFileSync(reportFile, reportContent);
 
+  const trimmedJd = String(jobDescription || "").trim();
   const application = {
     id, timestamp,
     company: result.company,
@@ -145,6 +161,7 @@ ${result.action_items?.map((a, i) => `${i + 1}. ${a}`).join("\n")}
     location: result.location,
     url: jobUrl || null,
     apply_url: jobUrl || null,
+    content: trimmedJd ? trimmedJd.slice(0, 12000) : "",
     salary_estimate: result.salary_estimate,
     score: result.score,
     grade: result.grade,
@@ -157,7 +174,7 @@ ${result.action_items?.map((a, i) => `${i + 1}. ${a}`).join("\n")}
     negotiation_note: result.negotiation_note || "",
     action_items: result.action_items || [],
     evaluated_by: result.evaluated_by || "gemini",
-    status: "evaluated",
+    status: preservedStatus,
     report_file: reportFile,
   };
   upsertApplication(application);
@@ -232,25 +249,81 @@ async function main() {
 
   logger.info("\nEvaluating job fit via routed LLM (Gemini primary)... (10-20 seconds)\n");
   try {
-    const prompt = buildDeepEvaluationPrompt(jd, cv, experienceProfile);
+    const allowScoringFallback = Boolean(
+      config?.allow_groq_scoring_fallback || process.env.ALLOW_GROQ_SCORING_FALLBACK === "true"
+    );
+    const prompt = buildDeepEvaluationPrompt(jd, cv, experienceProfile, config);
     const response = await callLLM("score_job", [{ role: "user", content: prompt }], {
       config,
       temperature: 0.1,
       maxOutputTokens: 4096,
       responseFormat: { type: "json_object" },
-      allowGroqFallback: false,
+      allowGroqFallback: allowScoringFallback,
     });
     const rawText = response?.text || String(response);
+    const usedGroqFallback = response?.provider === "groq";
     const result = validateEvaluation(safeJsonParse(rawText), {
       provider: response?.provider,
       model: response?.model,
-      evaluated_by: response?.provider ? `${response.provider}/${response.model}` : "gemini",
+      evaluated_by: response?.provider
+        ? `${response.provider}/${response.model}${usedGroqFallback ? " (fallback)" : ""}`
+        : "gemini",
+      jobDescription: jd,
+      hasDescription: Boolean(jd && jd.trim().length >= 50),
+      gradeThresholds: config.grade_thresholds,
     });
+
+    const isBorderlineGrade =
+      Math.abs(result.score - 8.0) <= 0.25 || Math.abs(result.score - 6.5) <= 0.25;
+    if (
+      !usedGroqFallback &&
+      isBorderlineGrade &&
+      hasGroqConfigured({ config }) &&
+      config?.groq_prescreen_enabled !== false
+    ) {
+      try {
+        const secondPrompt = buildSecondOpinionPrompt(
+          jd,
+          getCompactCVProfile(cv),
+          experienceProfile,
+          result
+        );
+        const secondResp = await callLLM(
+          "pre_screen_job",
+          [{ role: "user", content: secondPrompt }],
+          {
+            config,
+            temperature: 0.1,
+            maxOutputTokens: 256,
+            responseFormat: { type: "json_object" },
+            allowGroqFallback: false,
+          }
+        );
+        const opinion = safeJsonParse(secondResp?.text || String(secondResp));
+        const parsedSuggested = Number(opinion?.suggested_score);
+        const hasSuggested = Number.isFinite(parsedSuggested) && parsedSuggested >= 1 && parsedSuggested <= 10;
+        const suggestedText = hasSuggested ? ` [suggested: ${parsedSuggested.toFixed(1)}/10]` : "";
+        if (opinion?.note || hasSuggested) {
+          const tag = opinion?.agree === false ? "Groq 2nd opinion (borderline)" : "Groq 2nd opinion";
+          const noteText = opinion?.note ? String(opinion.note).trim() : "Score reviewed.";
+          const fullNote = `${tag}${suggestedText}: ${noteText}`;
+          result.action_items = [
+            ...(result.action_items || []),
+            fullNote,
+          ];
+          if (!jsonOutput) {
+            logger.info(`[Second Opinion] ${fullNote}`);
+          }
+        }
+      } catch {
+        // Non-blocking: ignore second-opinion errors so primary evaluation always saves
+      }
+    }
 
     if (!jsonOutput) {
       displayResult(result);
     }
-    const { id, reportFile, application } = saveReport(result, normalizedJobUrl);
+    const { id, reportFile, application } = saveReport(result, normalizedJobUrl, jd);
     if (jsonOutput) {
       console.log(`EVAL_RESULT_JSON:${JSON.stringify(application)}`);
     } else {

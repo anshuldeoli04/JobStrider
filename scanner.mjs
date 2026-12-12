@@ -110,7 +110,7 @@ async function askQuestion(prompt) {
   });
 }
 
-async function runScrapers(sources, companies, keywords, config, experienceProfile) {
+async function runScrapers(sources, companies, keywords, config, experienceProfile, { headless = true } = {}) {
   const allResults = [];
   const rawBySource = {};
   const filteredBySource = {};
@@ -126,9 +126,8 @@ async function runScrapers(sources, companies, keywords, config, experienceProfi
   const needsBrowser = sources.some((s) => ["careers_page", "internshala", "naukri", "wellfound"].includes(s));
   let sharedBrowser = null;
   if (needsBrowser) {
-    const launched = await createStealthBrowser();
+    const launched = await createStealthBrowser({ headless });
     sharedBrowser = launched.browser;
-    await launched.context.close();
   }
 
   try {
@@ -175,14 +174,33 @@ async function runScrapers(sources, companies, keywords, config, experienceProfi
 }
 
 async function main() {
-  console.clear();
+  const args = process.argv.slice(2);
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log("JobStrider Scanner\n");
+    console.log("Usage: node scanner.mjs [options]");
+    console.log("  --sources=a,b         Comma-separated boards (greenhouse,lever,ashby,freehire,naukri,internshala,reach_linkedin,foundit,indeed)");
+    console.log("  --keywords=a,b        Comma-separated role keywords");
+    console.log("  --companies=path      Path to custom companies.json");
+    console.log("  --verify-sources      Probe board endpoints and exit");
+    console.log("  --non-interactive     Disable prompts and console clear");
+    console.log("  --headless[=false]    Run browser scrapers headless (default: true)");
+    console.log("  --show-filtered       Print rejected jobs and filter reasons");
+    return;
+  }
+  const nonInteractive = args.includes("--non-interactive");
+  if (!nonInteractive) {
+    console.clear();
+  }
   logger.info("============================================================");
   logger.info("        JobStrider Scanner");
   logger.info("  Greenhouse API + Lever API + Ashby API + FreeHire + Agent Reach + Naukri");
   logger.info("============================================================\n");
 
-  const args = process.argv.slice(2);
-  const companiesArg = args.find((a) => a.startsWith("--companies="))?.split("=")[1];
+  const getFlagVal = (prefix) => {
+    const found = args.find((a) => a.startsWith(prefix));
+    return found ? found.slice(prefix.length) : undefined;
+  };
+  const companiesArg = getFlagVal("--companies=");
   const companies = loadCompanies(companiesArg ? path.resolve(companiesArg) : COMPANIES_FILE);
 
   if (args.includes("--verify-sources")) {
@@ -192,21 +210,37 @@ async function main() {
 
   const config = loadConfig({ requireApiKey: false });
 
-  const sourceArg = args.find((a) => a.startsWith("--source="))?.split("=")[1];
-  const kwArg = args.find((a) => a.startsWith("--keyword="))?.split("=")[1];
-  const kwsArg = args.find((a) => a.startsWith("--keywords="))?.split("=")[1];
-  const sourcesArg = args.find((a) => a.startsWith("--sources="))?.split("=")[1];
-  const expYearsArg = args.find((a) => a.startsWith("--experience-years="))?.split("=")[1];
-  const nonInteractive = args.includes("--non-interactive");
+  const sourceArg = getFlagVal("--source=");
+  const kwArg = getFlagVal("--keyword=");
+  const kwsArg = getFlagVal("--keywords=");
+  const sourcesArg = getFlagVal("--sources=");
+  const expYearsArg = getFlagVal("--experience-years=");
   const showFiltered = args.includes("--show-filtered");
   const skipEvaluatePrompt = args.includes("--skip-evaluate-prompt");
   const experienceProfile = getExperienceProfile(config, { experience_years: expYearsArg });
 
-  const defaultKws = config.target_roles?.map((r) => r.toLowerCase()) || [
-    "software engineer", "backend engineer", "ai engineer", "machine learning", "full stack"
-  ];
+  const headlessArg = getFlagVal("--headless=");
+  let headless = true;
+  if (headlessArg !== undefined) {
+    headless = !["false", "0", "no"].includes(headlessArg.toLowerCase());
+  } else if (args.includes("--headless")) {
+    headless = true;
+  }
+
+  const configuredKws = [
+    ...(Array.isArray(config.target_roles) ? config.target_roles : []),
+    ...(Array.isArray(config.search_profiles) ? config.search_profiles : []),
+  ]
+    .map((r) => String(r || "").trim().toLowerCase())
+    .filter(Boolean);
+  const defaultKws = configuredKws.length > 0
+    ? [...new Set(configuredKws)]
+    : ["software engineer", "backend engineer", "ai engineer", "machine learning", "full stack"];
+
+  const hasCustomKeywords = Boolean(kwsArg || kwArg);
   let keywords = kwsArg ? kwsArg.split(",").map((k) => k.trim()).filter(Boolean)
     : kwArg ? [kwArg.trim()].filter(Boolean) : defaultKws;
+  const effectiveConfig = hasCustomKeywords ? { ...config, custom_keywords: true } : config;
 
   let sources = resolveActiveSources(config, sourcesArg || sourceArg);
   logger.info(`Scanning for: ${keywords.join(", ")}`);
@@ -215,7 +249,7 @@ async function main() {
   logger.info("-".repeat(60));
 
   const { allResults, rawBySource, filteredBySource, healthBySource } = await runScrapers(
-    sources, companies, keywords, config, experienceProfile
+    sources, companies, keywords, effectiveConfig, experienceProfile, { headless }
   );
 
   const existingRecords = loadScanResultsFromDb();

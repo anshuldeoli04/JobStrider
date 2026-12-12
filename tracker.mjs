@@ -27,6 +27,7 @@ function statusLabel(status) {
   const labels = {
     evaluated: "[eval]", applied: "[applied]", interview: "[interview]",
     offer: "[offer]", rejected: "[rejected]", withdrawn: "[withdrawn]",
+    skipped: "[skipped]",
   };
   return labels[status] || "[eval]";
 }
@@ -40,8 +41,8 @@ function safeDate(timestamp) {
 function truncate(value, width) {
   const text = String(value || "?");
   if (text.length <= width) return text.padEnd(width);
-  if (width <= 1) return text.slice(0, width);
-  return `${text.slice(0, width - 1)}...`;
+  if (width <= 3) return text.slice(0, width);
+  return `${text.slice(0, width - 3)}...`;
 }
 
 function getSortedApps(apps, gradeFilter) {
@@ -73,7 +74,7 @@ function displayTable(apps, page = 1, gradeFilter = null) {
   const startIndex = (currentPage - 1) * PAGE_SIZE;
   const pageItems = sorted.slice(startIndex, startIndex + PAGE_SIZE);
 
-  console.log(`SUMMARY: ${total} evaluated | ${applied} applied | ${interviews} interviews | ${offers} offers | Avg Score: ${avgScore}/10`);
+  console.log(`SUMMARY: ${total} tracked | ${applied} applied | ${interviews} interviews | ${offers} offers | Avg Score: ${avgScore}/10`);
   if (gradeFilter) {
     console.log(`Filter: Grade ${gradeFilter} | Showing ${sorted.length} matching applications`);
   }
@@ -102,7 +103,7 @@ function displayDetail(app) {
   console.log(`Status   : ${statusLabel(app.status)} ${app.status}`);
   console.log(`Location : ${app.location}`);
   console.log(`Salary   : ${app.salary_estimate || "Not estimated"}`);
-  console.log(`Date     : ${safeDate(app.timestamp)}`);
+  console.log(`Date     : ${safeDate(app.timestamp || app.created_at || app.evaluated_at)}`);
   console.log(`Verdict  : ${app.verdict}`);
   if (app.report_file && fs.existsSync(app.report_file)) {
     console.log(`\nFull report: ${app.report_file}`);
@@ -116,6 +117,10 @@ function saveApplicationStatus(appId, status) {
     const idx = latestApps.findIndex((app) => app.id === appId);
     if (idx < 0) return null;
     latestApps[idx].status = status;
+    if (status === "applied" && !latestApps[idx].applied_at) {
+      latestApps[idx].applied_at = new Date().toISOString();
+    }
+    latestApps[idx].updated_at = new Date().toISOString();
     saveApplications(latestApps);
     return latestApps;
   });
@@ -123,7 +128,7 @@ function saveApplicationStatus(appId, status) {
 
 async function updateStatus(app) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const statuses = ["evaluated", "applied", "interview", "offer", "rejected", "withdrawn"];
+  const statuses = ["evaluated", "applied", "interview", "offer", "rejected", "withdrawn", "skipped"];
   console.log("\nUpdate application status:");
   statuses.forEach((status, i) => console.log(`   ${i + 1}. ${statusLabel(status)} ${status}`));
 
@@ -159,9 +164,20 @@ async function askQuestion(prompt) {
 }
 
 async function main() {
+  const args = process.argv.slice(2);
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log("JobStrider Application Tracker\n");
+    console.log("Usage: node tracker.mjs [--list]");
+    console.log("  --list    Print tracked applications and exit non-interactively");
+    return;
+  }
   let apps = loadApplications();
   if (apps.length === 0) {
     console.log("\nNo tracked applications found yet. Run node evaluate.mjs or node scan-evaluate.mjs first.\n");
+    return;
+  }
+  if (args.includes("--list")) {
+    displayTable(apps, 1, null);
     return;
   }
 

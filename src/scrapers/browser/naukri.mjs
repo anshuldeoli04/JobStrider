@@ -35,6 +35,7 @@ export class NaukriScraper extends BaseScraper {
       const seenNaukriKeys = new Set();
       const queryHealthStates = [];
       let totalRaw = 0;
+      let stopScanning = false;
 
       for (const rawKw of targetKeywords) {
         const sanitizedKw = rawKw.replace(/[\/\\,]/g, " ").replace(/\s+/g, " ").trim();
@@ -112,6 +113,9 @@ export class NaukriScraper extends BaseScraper {
           queryHealthStates.push(pageHealth);
 
           if (pageHealth === HEALTH.BLOCKED || pageHealth === HEALTH.SELECTOR_BROKEN || pageHealth === HEALTH.THROTTLED_TIMEOUT) {
+            if (pageHealth === HEALTH.BLOCKED || pageHealth === HEALTH.THROTTLED_TIMEOUT) {
+              stopScanning = true;
+            }
             break;
           }
 
@@ -168,6 +172,7 @@ export class NaukriScraper extends BaseScraper {
           logger.info(`   ${jobs.length} jobs on page (${newInQuery} unique added)`);
           await this.randomDelay(4000, 6000);
         }
+        if (stopScanning) break;
       }
 
       results.rawCount = totalRaw;

@@ -53,7 +53,9 @@ export function loadApplications() {
   try {
     const dbApps = loadApplicationsFromDb();
     if (dbApps && dbApps.length > 0) return dbApps;
-  } catch {}
+  } catch (err) {
+    console.warn("[applicationService] Failed to load applications from SQLite:", err?.message || err);
+  }
   return loadJsonFile(APPLICATIONS_FILE, {
     fallback: [],
     warnMessage: "Warning: applications.json is corrupt or unreadable, starting fresh",
@@ -64,7 +66,9 @@ export function saveApplications(applications = []) {
   writeJsonFileAtomic(APPLICATIONS_FILE, applications);
   try {
     saveApplicationsToDb(applications, false);
-  } catch {}
+  } catch (err) {
+    console.warn("[applicationService] Failed to sync applications to SQLite:", err?.message || err);
+  }
 }
 
 export function upsertApplication(application = {}) {
@@ -83,7 +87,9 @@ export function upsertApplication(application = {}) {
     writeJsonFileAtomic(APPLICATIONS_FILE, apps, { lock: false });
     try {
       upsertApplicationToDb(appWithKey, false);
-    } catch {}
+    } catch (err) {
+      console.warn("[applicationService] Failed to upsert application to SQLite:", err?.message || err);
+    }
     return appWithKey;
   });
 }

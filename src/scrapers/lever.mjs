@@ -5,6 +5,7 @@ import {
   getCompanySlugs,
   companyFailureReason,
   pushIfExperienceFit,
+  stripHtml,
 } from "../services/jobFilterService.mjs";
 import { passesAutoQuickFilter } from "../../scan-evaluate.mjs";
 import logger from "../../logger.mjs";
@@ -16,7 +17,7 @@ export class LeverScraper extends BaseScraper {
 
   async scan(companies, keywords, config, experienceProfile) {
     const results = [];
-    const leverCompanies = companies.filter((c) => c.type === "lever");
+    const leverCompanies = companies.filter((c) => c.type === "lever" && !c.disabled);
     const stats = {
       total: leverCompanies.length,
       success: 0,
@@ -30,6 +31,7 @@ export class LeverScraper extends BaseScraper {
     logger.info(`\nLever API - ${leverCompanies.length} companies`);
 
     for (const company of leverCompanies) {
+      if (company.disabled) continue;
       try {
         logger.info(`   ${company.name}...`);
         let jobs = null;
@@ -70,9 +72,10 @@ export class LeverScraper extends BaseScraper {
           if (jobUrl && !isJobUrlValid(jobUrl)) return false;
 
           const titleLower = title.toLowerCase();
-          const kwMatch =
-            keywords.some((kw) => titleLower.includes(kw.toLowerCase())) ||
-            passesAutoQuickFilter({ role: title }, config);
+          const kwMatch = config?.custom_keywords
+            ? keywords.some((kw) => titleLower.includes(kw.toLowerCase()))
+            : (keywords.some((kw) => titleLower.includes(kw.toLowerCase())) ||
+               passesAutoQuickFilter({ role: title }, config));
 
           const loc =
             job.categories?.location ||
@@ -81,23 +84,42 @@ export class LeverScraper extends BaseScraper {
           return kwMatch && locMatch;
         });
 
+        const beforeCount = results.length;
         matched.forEach((job) => {
+          const resolvedLocation =
+            job.categories?.location ||
+            (Array.isArray(job.categories?.allLocations) && job.categories.allLocations.length
+              ? job.categories.allLocations.join(", ")
+              : null);
+          const listText = Array.isArray(job.lists)
+            ? job.lists.map((l) => `${l.text || ""} ${stripHtml(l.content || "")}`).join(" ")
+            : "";
+          const cleanContent = [
+            job.descriptionPlain || stripHtml(job.description || ""),
+            listText,
+            job.additionalPlain || stripHtml(job.additional || ""),
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .replace(/\s+/g, " ")
+            .trim();
           pushIfExperienceFit(results, {
             source: "lever",
             company: company.name,
             role: job.text,
-            location: job.categories?.location || null,
+            location: resolvedLocation,
             url: job.hostedUrl || job.applyUrl || job.urls?.apply || null,
             posted: job.createdAt ? new Date(job.createdAt).toISOString() : null,
-            content: JSON.stringify(job),
+            content: cleanContent || stripHtml(JSON.stringify(job)),
             scanned_at: new Date().toISOString(),
             status: "new",
           }, experienceProfile, config);
         });
-        stats.matched += matched.length;
+        const addedCount = results.length - beforeCount;
+        stats.matched += addedCount;
 
         logger.info(
-          `   ${matched.length} matching${usedSlug !== company.slug ? ` via ${usedSlug}` : ""} (${Array.isArray(jobs) ? jobs.length : 0} total)`
+          `   ${addedCount} matching${usedSlug !== company.slug ? ` via ${usedSlug}` : ""} (${Array.isArray(jobs) ? jobs.length : 0} total)`
         );
       } catch (error) {
         this.recordFailure(stats, error);

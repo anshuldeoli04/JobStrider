@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import {
   BriefcaseBusiness,
   Download,
@@ -15,11 +15,7 @@ import { STATUS_OPTIONS, getGradeLabel, isSafeUrl } from '../../utils/jobHelpers
 
 const STATUS_FILTERS = [
   { id: 'ALL', label: 'All' },
-  { id: 'evaluated', label: 'To Apply' },
-  { id: 'applied', label: 'Applied' },
-  { id: 'interview', label: 'Interviewing' },
-  { id: 'offer', label: 'Offer' },
-  { id: 'skipped', label: 'Skipped' }
+  ...STATUS_OPTIONS.map((opt) => ({ id: opt.value, label: opt.label }))
 ];
 
 export default function ApplicationsView() {
@@ -38,6 +34,10 @@ export default function ApplicationsView() {
   const [selectedIds, setSelectedIds] = useState([]);
 
   const searchId = useId();
+
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [searchQuery, gradeFilter, statusFilter]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -120,7 +120,7 @@ export default function ApplicationsView() {
             </search>
 
             <div className="chip-list" role="group" aria-label="Filter by match grade">
-              {['ALL', 'A', 'B', 'C', 'D'].map((g) => {
+              {['ALL', 'A', 'B', 'C', 'D', 'F'].map((g) => {
                 const active = gradeFilter === g;
                 return (
                   <button
@@ -212,7 +212,7 @@ export default function ApplicationsView() {
                           {Number(item.score || 0).toFixed(1)}/10 ({getGradeLabel(grade)})
                         </span>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                          <MapPin size={12} /> {item.location || 'Remote'}
+                          <MapPin size={12} /> {String(item.location || 'Remote').replace(/\s+/g, ' ').trim()}
                         </span>
                         {item.salary_estimate && <span>{item.salary_estimate}</span>}
                       </div>
@@ -241,7 +241,7 @@ export default function ApplicationsView() {
                       <span>Details</span>
                     </button>
 
-                    {item.resume_html ? (
+                    {(item.resume_pdf || item.resume_html) ? (
                       <button
                         type="button"
                         className="btn btn-soft btn-sm"
@@ -249,7 +249,8 @@ export default function ApplicationsView() {
                           openResumePreview({
                             title: `${item.company} — ${item.role} Resume`,
                             htmlUrl: item.resume_html,
-                            pdfUrl: item.resume_pdf
+                            pdfUrl: item.resume_pdf,
+                            atsReport: item.ats_report
                           })
                         }
                       >

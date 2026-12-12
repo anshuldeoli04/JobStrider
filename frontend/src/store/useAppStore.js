@@ -33,10 +33,12 @@ function createLogBatcher(flushCallback, intervalMs = 150) {
 }
 
 let activeScanEventSource = null;
+let activeEvaluateEventSource = null;
 
 export const useAppStore = create((set, get) => ({
   hydrated: false,
   currentView: 'home', // 'home' | 'discover' | 'check' | 'applications' | 'resumes' | 'settings'
+  taskCount: 0,
   backgroundTask: null,
   session: null,
   applications: [],
@@ -46,8 +48,8 @@ export const useAppStore = create((set, get) => ({
   usage: null,
   activity: [],
   notifications: [],
-  activeScan: { status: 'idle', phase: 'idle', logs: [], message: '' },
-  activeEvaluation: { status: 'idle', result: null, logs: [] },
+  activeScan: { status: 'idle', phase: 'idle', mode: null, logs: [], message: '' },
+  activeEvaluation: { status: 'idle', result: null, error: null, mode: null, targetKey: null, logs: [] },
   activeResume: { status: 'idle', result: null, logs: [] },
   tailoringId: null,
   isByokModalOpen: false,
@@ -78,10 +80,21 @@ export const useAppStore = create((set, get) => ({
         }
       }
       const [sessionRes, applications, scanResults, config, activity] = await api.bootstrap();
-      const [setupStatus, usage] = await Promise.all([
+      const [setupStatus, usage, scanStatus] = await Promise.all([
         api.getSetupStatus().catch(() => null),
-        api.getUsage().catch(() => null)
+        api.getUsage().catch(() => null),
+        api.getScanStatus().catch(() => null)
       ]);
+      const restoredScan =
+        scanStatus && scanStatus.status === 'running'
+          ? {
+              status: 'running',
+              phase: scanStatus.phase || 'scanning',
+              mode: scanStatus.mode || 'scan',
+              logs: Array.isArray(scanStatus.logs) ? scanStatus.logs.slice(-500) : [],
+              message: ''
+            }
+          : { status: 'idle', phase: 'idle', mode: null, logs: [], message: '' };
       set({
         session: sessionRes?.user || { id: 1, name: 'Job Seeker', email: 'local@jobstrider.app' },
         applications: applications || [],
@@ -90,8 +103,12 @@ export const useAppStore = create((set, get) => ({
         setupStatus,
         usage,
         activity: activity || [],
+        activeScan: restoredScan,
         hydrated: true
       });
+      if (restoredScan.status === 'running') {
+        get().attachScanStream();
+      }
     } catch (error) {
       set({
         session: { id: 1, name: 'Job Seeker', email: 'local@jobstrider.app' },
@@ -118,8 +135,19 @@ export const useAppStore = create((set, get) => ({
       notifications: state.notifications.filter((toast) => toast.id !== id)
     })),
 
-  startTask: (label) => set({ backgroundTask: { label, startedAt: Date.now() } }),
-  endTask: () => set({ backgroundTask: null }),
+  startTask: (label) =>
+    set((state) => ({
+      taskCount: state.taskCount + 1,
+      backgroundTask: { label, startedAt: state.backgroundTask?.startedAt || Date.now() }
+    })),
+  endTask: () =>
+    set((state) => {
+      const nextCount = Math.max(0, state.taskCount - 1);
+      return {
+        taskCount: nextCount,
+        backgroundTask: nextCount > 0 ? state.backgroundTask : null
+      };
+    }),
 
   updateStatus: async (id, status) => {
     const previous = get().applications;
@@ -133,7 +161,8 @@ export const useAppStore = create((set, get) => ({
     try {
       const updated = await api.updateApplicationStatus(id, { status });
       set((state) => ({
-        applications: state.applications.map((item) => (item.id === id ? { ...item, ...updated } : item))
+        applications: state.applications.map((item) => (item.id === id ? { ...item, ...updated } : item)),
+        selectedJob: state.selectedJob?.id === id ? { ...state.selectedJob, ...updated } : state.selectedJob
       }));
       get().pushToast({
         type: 'success',
@@ -141,7 +170,10 @@ export const useAppStore = create((set, get) => ({
         message: `Moved to "${status}".`
       });
     } catch (error) {
-      set({ applications: previous, selectedJob: currentSelected });
+      set((state) => ({
+        applications: previous,
+        selectedJob: state.selectedJob?.id === id ? currentSelected : state.selectedJob
+      }));
       get().pushToast({
         type: 'error',
         title: 'Could not update status',
@@ -153,19 +185,35 @@ export const useAppStore = create((set, get) => ({
   bulkUpdateStatus: async (ids, status) => {
     if (!Array.isArray(ids) || !ids.length) return;
     const previous = get().applications;
-    set({
-      applications: previous.map((item) => (ids.includes(item.id) ? { ...item, status } : item))
-    });
+    const previousSelected = get().selectedJob;
+    const idSet = new Set(ids);
+    set((state) => ({
+      applications: previous.map((item) => (idSet.has(item.id) ? { ...item, status } : item)),
+      selectedJob:
+        state.selectedJob && idSet.has(state.selectedJob.id)
+          ? { ...state.selectedJob, status }
+          : state.selectedJob
+    }));
     try {
       const data = await api.updateApplicationsBulk({ ids, status });
-      set({ applications: data.applications || previous });
+      const nextApps = data.applications || previous;
+      set((state) => ({
+        applications: nextApps,
+        selectedJob: state.selectedJob
+          ? nextApps.find((item) => item.id === state.selectedJob.id) || state.selectedJob
+          : null
+      }));
       get().pushToast({
         type: 'success',
         title: 'Applications updated',
         message: `${ids.length} job(s) marked as "${status}".`
       });
     } catch (error) {
-      set({ applications: previous });
+      set((state) => ({
+        applications: previous,
+        selectedJob:
+          state.selectedJob && idSet.has(state.selectedJob.id) ? previousSelected : state.selectedJob
+      }));
       get().pushToast({
         type: 'error',
         title: 'Bulk update failed',
@@ -176,6 +224,7 @@ export const useAppStore = create((set, get) => ({
 
   deleteApplication: async (id) => {
     const previous = get().applications;
+    const previousSelected = get().selectedJob;
     set((state) => ({
       applications: previous.filter((item) => item.id !== id),
       selectedJob: state.selectedJob?.id === id ? null : state.selectedJob
@@ -185,7 +234,10 @@ export const useAppStore = create((set, get) => ({
       set({ applications: data.applications || [] });
       get().pushToast({ type: 'info', title: 'Job removed', message: 'Removed from your tracker.' });
     } catch (error) {
-      set({ applications: previous });
+      set((state) => ({
+        applications: previous,
+        selectedJob: previousSelected?.id === id && !state.selectedJob ? previousSelected : state.selectedJob
+      }));
       get().pushToast({ type: 'error', title: 'Delete failed', message: parseError(error, 'Could not remove item.') });
     }
   },
@@ -239,6 +291,32 @@ export const useAppStore = create((set, get) => ({
     }
   },
 
+  testGroqKey: async (payload) => {
+    get().startTask('Testing Groq key...');
+    try {
+      return await api.testGroqKey(payload);
+    } finally {
+      get().endTask();
+    }
+  },
+
+  updateGroqKey: async (payload) => {
+    get().startTask('Saving Groq key...');
+    try {
+      const data = await api.updateGroqKey(payload);
+      const usage = await api.getUsage().catch(() => get().usage);
+      set({ config: data.config || get().config, usage });
+      get().pushToast({
+        type: 'success',
+        title: 'Groq connected',
+        message: 'Groq secondary key saved for fast pre-screening and helper tasks.'
+      });
+      return data;
+    } finally {
+      get().endTask();
+    }
+  },
+
   uploadCvPdf: async (file) => {
     get().startTask('Reading your PDF resume...');
     try {
@@ -259,89 +337,180 @@ export const useAppStore = create((set, get) => ({
     }
   },
 
-  runScan: async (payload) => {
+  attachScanStream: async () => {
     if (activeScanEventSource) {
       activeScanEventSource.close();
       activeScanEventSource = null;
     }
-
-    get().startTask(payload?.mode === 'autoflow' ? 'Finding and scoring jobs...' : 'Searching job boards...');
     const streamUrl = await api.getStreamUrl('/scan/stream');
     const logBatcher = createLogBatcher((newLines) => {
       set((state) => ({
         activeScan: {
           ...state.activeScan,
-          logs: [...state.activeScan.logs, ...newLines]
+          logs: [...state.activeScan.logs, ...newLines].slice(-500)
         }
       }));
     });
+    const es = new EventSource(streamUrl);
+    activeScanEventSource = es;
+    es.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'init' && Array.isArray(msg.logs)) {
+          set((state) => ({
+            activeScan: {
+              ...state.activeScan,
+              status: msg.status || state.activeScan.status,
+              phase: msg.phase || state.activeScan.phase,
+              logs: msg.logs.slice(-500)
+            }
+          }));
+        }
+        if (msg.type === 'phase' && msg.phase) {
+          set((state) => ({
+            activeScan: { ...state.activeScan, phase: msg.phase }
+          }));
+        }
+        if (msg.type === 'status') {
+          if (msg.status === 'idle') {
+            logBatcher.flush();
+            set((state) => {
+              if (state.activeScan.status !== 'running') return state;
+              const nextStatus = msg.phase === 'error' ? 'error' : 'idle';
+              return {
+                activeScan: {
+                  ...state.activeScan,
+                  status: nextStatus,
+                  phase: msg.phase || state.activeScan.phase,
+                  mode: null
+                }
+              };
+            });
+            if (msg.phase === 'cancelled' || msg.phase === 'error') {
+              get().endTask();
+              es.close();
+              if (activeScanEventSource === es) activeScanEventSource = null;
+            }
+          } else if (msg.status === 'running') {
+            set((state) => ({
+              activeScan: {
+                ...state.activeScan,
+                status: 'running',
+                phase: msg.phase || state.activeScan.phase
+              }
+            }));
+          }
+        }
+        if (msg.type === 'log' && msg.message) {
+          logBatcher.push(msg.message);
+        }
+        if (msg.type === 'error') {
+          logBatcher.flush();
+          const errMsg = msg.message || 'Job search encountered an error.';
+          set((state) => ({
+            activeScan: {
+              ...state.activeScan,
+              status: 'error',
+              phase: 'error',
+              mode: null,
+              message: errMsg,
+              logs: state.activeScan.logs.includes(errMsg)
+                ? state.activeScan.logs
+                : [...state.activeScan.logs, errMsg].slice(-500)
+            }
+          }));
+          get().endTask();
+          get().pushToast({ type: 'error', title: 'Search failed', message: errMsg });
+          es.close();
+          if (activeScanEventSource === es) activeScanEventSource = null;
+        }
+        if (msg.type === 'complete') {
+          logBatcher.flush();
+          const isOk = msg.status === 'success';
+          set((state) => ({
+            scanResults: msg.scanResults || state.scanResults,
+            applications: msg.applications || state.applications,
+            activity: msg.activity || state.activity,
+            activeScan: {
+              ...state.activeScan,
+              status: isOk ? 'success' : 'error',
+              phase: isOk ? 'done' : 'error',
+              mode: null,
+              message: msg.message || ''
+            }
+          }));
+          get().endTask();
+          get().pushToast({
+            type: isOk ? 'success' : 'warning',
+            title: isOk ? 'Job search finished' : 'Search completed with notes',
+            message: msg.message || 'Check your discovered jobs list.'
+          });
+          es.close();
+          if (activeScanEventSource === es) activeScanEventSource = null;
+        }
+      } catch {}
+    };
+    es.onerror = () => {
+      logBatcher.flush();
+      set((state) => ({
+        activeScan:
+          state.activeScan.status === 'running'
+            ? {
+                ...state.activeScan,
+                status: 'idle',
+                phase: state.activeScan.phase === 'done' ? 'done' : 'idle',
+                mode: null
+              }
+            : state.activeScan
+      }));
+      get().endTask();
+      es.close();
+      if (activeScanEventSource === es) activeScanEventSource = null;
+    };
+    return { es, logBatcher };
+  },
 
+  runScan: async (payload) => {
+    if (get().activeScan?.status === 'running') {
+      get().pushToast({ type: 'info', title: 'Search in progress', message: 'A job search is already running.' });
+      return;
+    }
+
+    get().startTask(payload?.mode === 'autoflow' ? 'Finding and scoring jobs...' : 'Searching job boards...');
     set({
       activeScan: {
         status: 'running',
         phase: 'scanning',
+        mode: payload?.mode || 'scan',
         logs: ['Connecting to job boards...'],
         message: ''
       }
     });
 
+    const { es, logBatcher } = await get().attachScanStream();
+
     try {
-      const es = new EventSource(streamUrl);
-      activeScanEventSource = es;
-
-      es.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === 'phase' && msg.phase) {
-            set((state) => ({
-              activeScan: { ...state.activeScan, phase: msg.phase }
-            }));
-          }
-          if (msg.type === 'log' && msg.message) {
-            logBatcher.push(msg.message);
-          }
-          if (msg.type === 'complete') {
-            logBatcher.flush();
-            const isOk = msg.status === 'success';
-            set((state) => ({
-              scanResults: msg.scanResults || state.scanResults,
-              applications: msg.applications || state.applications,
-              activity: msg.activity || state.activity,
-              activeScan: {
-                ...state.activeScan,
-                status: isOk ? 'success' : 'error',
-                phase: isOk ? 'done' : 'error',
-                message: msg.message || ''
-              }
-            }));
-            get().endTask();
-            get().pushToast({
-              type: isOk ? 'success' : 'warning',
-              title: isOk ? 'Job search finished' : 'Search completed with notes',
-              message: msg.message || 'Check your discovered jobs list.'
-            });
-            es.close();
-            if (activeScanEventSource === es) activeScanEventSource = null;
-          }
-        } catch {}
-      };
-
-      es.onerror = () => {
-        logBatcher.flush();
-        get().endTask();
-        es.close();
-        if (activeScanEventSource === es) activeScanEventSource = null;
-      };
-
       await api.runScan(payload);
     } catch (error) {
       logBatcher.flush();
-      activeScanEventSource?.close();
-      activeScanEventSource = null;
-      get().endTask();
       const errMsg = parseError(error, 'Could not start the job search.');
+      if (error?.response?.status === 409) {
+        // Keep active running state & Stop button intact when backend scan is already running
+        set((state) => ({
+          activeScan: {
+            ...state.activeScan,
+            status: 'running',
+            phase: state.activeScan.phase || 'scanning'
+          }
+        }));
+        get().pushToast({ type: 'info', title: 'Search already running', message: errMsg });
+        return;
+      }
+      es.close();
+      if (activeScanEventSource === es) activeScanEventSource = null;
+      get().endTask();
       set({
-        activeScan: { status: 'error', phase: 'error', logs: [errMsg], message: errMsg }
+        activeScan: { status: 'error', phase: 'error', mode: null, logs: [errMsg], message: errMsg }
       });
       get().pushToast({ type: 'error', title: 'Could not start search', message: errMsg });
     }
@@ -355,14 +524,24 @@ export const useAppStore = create((set, get) => ({
       activeScanEventSource = null;
       get().endTask();
       set((state) => ({
-        activeScan: { ...state.activeScan, status: 'idle', phase: 'cancelled' }
+        activeScan: { ...state.activeScan, status: 'idle', phase: 'cancelled', mode: null }
       }));
       get().pushToast({ type: 'info', title: 'Search stopped', message: 'Job search was cancelled.' });
     }
   },
 
   runEvaluate: async (payload) => {
+    if (get().activeEvaluation?.status === 'running') {
+      get().pushToast({
+        type: 'info',
+        title: 'Evaluation in progress',
+        message: 'An AI job check is already running.'
+      });
+      return null;
+    }
+
     const isBatch = payload?.mode === 'scanned';
+    const targetKey = payload?.scanItem?.url || payload?.url || null;
     get().startTask(isBatch ? 'Scoring discovered jobs with AI...' : 'Checking your fit for this job...');
     const streamUrl = await api.getStreamUrl('/evaluate/stream');
     let eventSource = null;
@@ -370,7 +549,7 @@ export const useAppStore = create((set, get) => ({
       set((state) => ({
         activeEvaluation: {
           ...state.activeEvaluation,
-          logs: [...state.activeEvaluation.logs, ...newLines]
+          logs: [...state.activeEvaluation.logs, ...newLines].slice(-500)
         }
       }));
     });
@@ -379,12 +558,16 @@ export const useAppStore = create((set, get) => ({
       activeEvaluation: {
         status: 'running',
         result: null,
+        error: null,
+        mode: payload?.mode || 'single',
+        targetKey,
         logs: [isBatch ? 'Scoring top discovered openings...' : 'Reading job description and comparing with your resume...']
       }
     });
 
     try {
       eventSource = new EventSource(streamUrl);
+      activeEvaluateEventSource = eventSource;
       eventSource.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
@@ -397,6 +580,7 @@ export const useAppStore = create((set, get) => ({
               activeEvaluation: {
                 ...state.activeEvaluation,
                 status: 'success',
+                error: null,
                 result: msg.result
               }
             }));
@@ -413,7 +597,10 @@ export const useAppStore = create((set, get) => ({
           activeEvaluation: {
             status: 'success',
             result: null,
-            logs: [...state.activeEvaluation.logs, data.message || 'Finished scoring discovered jobs.']
+            error: null,
+            mode: 'scanned',
+            targetKey: null,
+            logs: [...state.activeEvaluation.logs, data.message || 'Finished scoring discovered jobs.'].slice(-500)
           },
           applications: data.applications || state.applications,
           scanResults: data.scanResults || state.scanResults,
@@ -430,7 +617,10 @@ export const useAppStore = create((set, get) => ({
           activeEvaluation: {
             status: 'success',
             result: data.result,
-            logs: [...state.activeEvaluation.logs, 'Fit analysis ready!']
+            error: null,
+            mode: 'single',
+            targetKey,
+            logs: [...state.activeEvaluation.logs, 'Fit analysis ready!'].slice(-500)
           },
           scanResults: data.scanResults || state.scanResults,
           applications: data.applications
@@ -453,11 +643,21 @@ export const useAppStore = create((set, get) => ({
     } catch (error) {
       logBatcher.flush();
       const errMsg = parseError(error, 'Could not evaluate this job.');
+      if (get().activeEvaluation?.status === 'idle') {
+        return null;
+      }
+      if (error?.response?.status === 409) {
+        get().pushToast({ type: 'info', title: 'Evaluation already running', message: errMsg });
+        return null;
+      }
       set((state) => ({
         activeEvaluation: {
           status: 'error',
           result: null,
-          logs: [...state.activeEvaluation.logs, errMsg]
+          error: errMsg,
+          mode: state.activeEvaluation.mode,
+          targetKey: null,
+          logs: [...state.activeEvaluation.logs, errMsg].slice(-500)
         }
       }));
       get().pushToast({ type: 'error', title: 'Check failed', message: errMsg });
@@ -465,11 +665,42 @@ export const useAppStore = create((set, get) => ({
     } finally {
       logBatcher.flush();
       eventSource?.close();
+      if (activeEvaluateEventSource === eventSource) {
+        activeEvaluateEventSource = null;
+      }
       get().endTask();
     }
   },
 
+  stopEvaluate: async () => {
+    try {
+      await api.stopEvaluate();
+    } finally {
+      activeEvaluateEventSource?.close();
+      activeEvaluateEventSource = null;
+      get().endTask();
+      set((state) => ({
+        activeEvaluation: {
+          ...state.activeEvaluation,
+          status: 'idle',
+          targetKey: null,
+          logs: [...(state.activeEvaluation?.logs || []), 'Evaluation stopped by user.'].slice(-500)
+        }
+      }));
+      get().pushToast({ type: 'info', title: 'Evaluation stopped', message: 'AI job check was cancelled.' });
+    }
+  },
+
   runResume: async (payload) => {
+    if (get().activeResume?.status === 'running' || get().tailoringId) {
+      get().pushToast({
+        type: 'info',
+        title: 'Resume build in progress',
+        message: 'A tailored resume is already being built.'
+      });
+      return null;
+    }
+
     const targetId = payload?.applicationId || payload?.jobId || null;
     set({ tailoringId: targetId || 'custom' });
     get().startTask('Creating your tailored resume...');
@@ -532,6 +763,10 @@ export const useAppStore = create((set, get) => ({
     } catch (error) {
       logBatcher.flush();
       const errMsg = parseError(error, 'Could not build tailored resume.');
+      if (error?.response?.status === 409) {
+        get().pushToast({ type: 'info', title: 'Resume build in progress', message: errMsg });
+        return null;
+      }
       set((state) => ({
         activeResume: {
           status: 'error',
@@ -553,17 +788,26 @@ export const useAppStore = create((set, get) => ({
     get().startTask('Clearing workspace...');
     try {
       const data = await api.resetWorkspace(options);
-      const setupStatus = await api.getSetupStatus().catch(() => null);
+      const [setupStatus, usage] = await Promise.all([
+        api.getSetupStatus().catch(() => null),
+        api.getUsage().catch(() => null)
+      ]);
+      activeScanEventSource?.close();
+      activeScanEventSource = null;
+      activeEvaluateEventSource?.close();
+      activeEvaluateEventSource = null;
       set({
         applications: data.applications || [],
         scanResults: data.scanResults || [],
         activity: data.activity || [],
         config: data.config || get().config,
         setupStatus,
+        usage: usage || { today: 0, limit_estimate: 250, groq_today: 0, gemini_saved: 0 },
         selectedJob: null,
-        activeEvaluation: { status: 'idle', result: null, logs: [] },
+        tailoringId: null,
+        activeEvaluation: { status: 'idle', result: null, error: null, mode: null, targetKey: null, logs: [] },
         activeResume: { status: 'idle', result: null, logs: [] },
-        activeScan: { status: 'idle', phase: 'idle', logs: [], message: '' }
+        activeScan: { status: 'idle', phase: 'idle', mode: null, logs: [], message: '' }
       });
       get().pushToast({
         type: 'success',

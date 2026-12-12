@@ -32,7 +32,7 @@ function normalizeExperienceLevel(level, years) {
 export function extractRelevantExperienceText(text) {
   if (!text || typeof text !== "string") return "";
   const normalized = text.replace(/[–—−]/g, "-");
-  const sentences = normalized.split(/[.\n;•·|\r]/);
+  const sentences = normalized.split(/(?<!\d),(?!\d)|[.\n;•·|\r]/);
   const relevant = [];
 
   for (const s of sentences) {
@@ -42,7 +42,9 @@ export function extractRelevantExperienceText(text) {
       /\b(experience|exp|work\s+exp|relevant\s+exp|yr(s)?\s+(?:of\s+)?exp)\b/i.test(trimmed) ||
       /\b(freshers?(?:\s+welcome)?|no\s+experience|entry[\s-]?level|intern|trainee)\b/i.test(trimmed) ||
       /\b\d+\s*(?:-|to)\s*\d+\s*(?:\+)?\s*(?:years|year|yrs|yr)\b/i.test(trimmed) ||
-      /\b\d+\s*\+\s*(?:years|year|yrs|yr)\b/i.test(trimmed)
+      /\b\d+\s*\+\s*(?:years|year|yrs|yr)\b/i.test(trimmed) ||
+      /\b(?:minimum|min|at least|requires?|required)\s+\d+\s*(?:years|year|yrs|yr)\b/i.test(trimmed) ||
+      /\b\d+\s*(?:years|year|yrs|yr)\s+required\b/i.test(trimmed)
     ) {
       if (/\b(?:years|yrs)\s+of\s+(?:history|excellence|existence|standing|legacy|service|trust)\b/i.test(trimmed)) {
         continue;
@@ -73,14 +75,25 @@ export function extractMinYears(text) {
   let normalized = String(text).replace(/[–—−]/g, "-").toLowerCase();
   normalized = normalized.replace(/\b\d+\s*(?:years|year|yrs|yr)\s+of\s+(?:trust|history|excellence|existence|standing|legacy|service)\b/gi, "");
 
+  // Prefer explicit required/minimum constraints over "preferred" plus-ranges
+  const explicitMinMatch =
+    normalized.match(/(?:minimum|min|at least|requires?)\s+(\d+)\s*(?:\+)?\s*(?:years|year|yrs|yr)\b/) ||
+    normalized.match(/(\d+)\s*(?:\+)?\s*(?:years|year|yrs|yr)\s+(?:of\s+)?(?:experience\s+)?required\b/);
+  if (explicitMinMatch) return Number(explicitMinMatch[1]);
+
   const rangeMatch = normalized.match(/(\d+)\s*(?:-|to)\s*(\d+)\s*(?:\+)?\s*(?:years|year|yrs|yr)\b/);
   if (rangeMatch) return Number(rangeMatch[1]);
 
   const plusMatch = normalized.match(/(\d+)\s*\+\s*(?:years|year|yrs|yr)\b/);
   if (plusMatch) return Number(plusMatch[1]);
 
-  const minMatch = normalized.match(/(?:minimum|min|at least|requires?|looking for)\s+(\d+)\s*(?:years|year|yrs|yr)\b/);
-  if (minMatch) return Number(minMatch[1]);
+  const expPhraseMatch =
+    normalized.match(/\b(\d+)\s*(?:years|year|yrs|yr)\s+of\s+(?:relevant\s+|work\s+|software\s+)?experience\b/) ||
+    normalized.match(/\bexperience\s*[:\-]\s*(\d+)\s*(?:\+)?\s*(?:years|year|yrs|yr)\b/);
+  if (expPhraseMatch) return Number(expPhraseMatch[1]);
+
+  const monthsMatch = normalized.match(/\b(\d+)\s*months?\s+(?:of\s+)?(?:relevant\s+|work\s+)?experience\b/);
+  if (monthsMatch) return Math.floor(Number(monthsMatch[1]) / 12);
 
   if (/\b(freshers?(?:\s+welcome)?|entry[\s-]?level|new grad|graduate program|no\s+experience(?:\s+required)?|0\s*years?)\b/.test(normalized)) {
     return 0;

@@ -9,6 +9,11 @@ const stagingDir = path.resolve(rootDir, '.desktop-staging');
 console.log('🛡️  JobStrider Anti-Reverse Engineering & Protected Desktop Build');
 console.log('================================================================');
 
+// 0. Clean previous staging directory before rebuild
+if (fs.existsSync(stagingDir)) {
+  fs.rmSync(stagingDir, { recursive: true, force: true });
+}
+
 // 1. Ensure Frontend UI is built
 console.log('\n[1/5] Building React Frontend UI...');
 const uiBuildRes = spawnSync('npm', ['--prefix', 'frontend', 'run', 'build'], {
@@ -64,6 +69,7 @@ const itemsToCopy = [
   'src',
   'templates',
   'companies.json',
+  'config.json',
   'config.example.json',
   'cv.example.md',
   'package.json',
@@ -133,6 +139,10 @@ function obfuscateFilesRecursively(dir) {
       entry.isFile() &&
       (entry.name.endsWith('.js') || entry.name.endsWith('.mjs') || entry.name.endsWith('.cjs'))
     ) {
+      // Do not obfuscate sandboxed Electron preload script with target: 'node'
+      if (entry.name === 'preload.cjs') {
+        continue;
+      }
       const originalCode = fs.readFileSync(fullPath, 'utf8');
       try {
         const obfuscated = JavaScriptObfuscator.obfuscate(originalCode, obfuscatorOptions).getObfuscatedCode();

@@ -4,7 +4,19 @@
  */
 
 import fs from "fs";
-import { getConfigPaths, isPlaceholderCv, loadConfig } from "./config-utils.mjs";
+import path from "path";
+import {
+  REPO_ROOT,
+  CV_FILE,
+  CONFIG_LOCAL_FILE,
+  ENV_FILE,
+  JOB_OPS_DATA_DIR,
+  REPORTS_DIR,
+  getConfigPaths,
+  getPlaceholderApiKey,
+  isPlaceholderCv,
+  loadConfig,
+} from "./config-utils.mjs";
 
 console.log("\n🔍 JobStrider Setup Check\n");
 
@@ -41,14 +53,17 @@ if (configFile) {
     const config = loadConfig({ requireApiKey: false });
     const rawConfig = JSON.parse(fs.readFileSync(configFile, "utf8"));
 
+    const geminiKey = String(process.env.GEMINI_API_KEY || "").trim();
+    const placeholderGeminiKey = getPlaceholderApiKey();
     check(
       "Gemini API key set",
-      Boolean(process.env.GEMINI_API_KEY),
+      Boolean(geminiKey) && geminiKey !== placeholderGeminiKey && !/YOUR_GEMINI_API_KEY/i.test(geminiKey),
       "Obtain a free Gemini API key from aistudio.google.com and set GEMINI_API_KEY in .env"
     );
+    const groqKey = String(process.env.GROQ_API_KEY || "").trim();
     check(
       "Groq API key set for fallback tasks",
-      Boolean(process.env.GROQ_API_KEY),
+      Boolean(groqKey) && groqKey !== "YOUR_GROQ_API_KEY_HERE" && !/YOUR_GROQ_API_KEY/i.test(groqKey),
       "Obtain an optional API key from console.groq.com and set GROQ_API_KEY in .env, or keep fallback disabled",
       { optional: true }
     );
@@ -57,7 +72,7 @@ if (configFile) {
       !config.gemini_model || typeof config.gemini_model === "string",
       "Set gemini_model to a valid string, e.g. gemini-2.5-flash"
     );
-    if (configFile === "./config.json") {
+    if (path.resolve(configFile) === path.resolve(REPO_ROOT, "config.json")) {
       check(
         "config.json is safe template",
         !("gemini_api_key" in rawConfig) && !("groq_api_key" in rawConfig),
@@ -69,7 +84,7 @@ if (configFile) {
   }
 }
 
-const secretFiles = [".env", ".env.local", "config.local.json"].filter((f) => fs.existsSync(f));
+const secretFiles = [ENV_FILE, path.resolve(REPO_ROOT, ".env.local"), CONFIG_LOCAL_FILE].filter((f) => fs.existsSync(f));
 let permissionsSafe = true;
 if (process.platform !== "win32") {
   for (const f of secretFiles) {
@@ -88,11 +103,10 @@ check(
   "Run `chmod 600 .env config.local.json` to prevent non-privileged users from reading secret keys"
 );
 
+check("cv.md exists", fs.existsSync(CV_FILE), "Create cv.md and write your resume in Markdown format");
 
-check("cv.md exists", fs.existsSync("./cv.md"), "Create cv.md and write your resume in Markdown format");
-
-if (fs.existsSync("./cv.md")) {
-  const cvContent = fs.readFileSync("./cv.md", "utf8");
+if (fs.existsSync(CV_FILE)) {
+  const cvContent = fs.readFileSync(CV_FILE, "utf8");
   check(
     "cv.md has real content",
     cvContent.length > 200 && !isPlaceholderCv(cvContent),
@@ -101,9 +115,9 @@ if (fs.existsSync("./cv.md")) {
 }
 
 check("data/ directory", true, "Auto-created");
-fs.mkdirSync("./data", { recursive: true });
-fs.mkdirSync("./reports", { recursive: true });
-check("templates/ directory exists", fs.existsSync("./templates"), "Keep the templates folder in the project root");
+fs.mkdirSync(JOB_OPS_DATA_DIR, { recursive: true });
+fs.mkdirSync(REPORTS_DIR, { recursive: true });
+check("templates/ directory exists", fs.existsSync(path.resolve(REPO_ROOT, "templates")), "Keep the templates folder in the project root");
 check(
   "resume template or embedded fallback available",
   true,
@@ -112,7 +126,7 @@ check(
 
 check(
   "@google/generative-ai installed",
-  fs.existsSync("./node_modules/@google/generative-ai"),
+  fs.existsSync(path.resolve(REPO_ROOT, "node_modules/@google/generative-ai")),
   "Run npm install"
 );
 
@@ -134,4 +148,7 @@ console.log("\n" + (allGood ? "🎉 All prerequisites satisfied! Get started by 
 if (!allGood) {
   console.log("📋 Quick Setup Solution:");
   console.log("   👉 Run: npm run setup (interactive wizard to configure profile, keys, and resume)\n");
+  if (process.argv.includes("--strict")) {
+    process.exitCode = 1;
+  }
 }

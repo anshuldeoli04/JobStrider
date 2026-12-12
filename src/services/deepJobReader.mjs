@@ -4,11 +4,14 @@
  * (including protected or client-rendered portals) via the agent-reach CLI.
  */
 
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { isAgentReachAvailable } from "../scrapers/agentReach.mjs";
 import { sanitizePosting } from "../security/postingGuard.mjs";
 import { validateSafeUrl } from "../utils/urlValidator.mjs";
 import logger from "../../logger.mjs";
+
+const execFileAsync = promisify(execFile);
 
 /**
  * Reads a job posting URL using agent-reach's deep reader.
@@ -31,21 +34,31 @@ export async function readJobWithAgentReach(url) {
   }
 
   try {
-    const result = spawnSync("agent-reach", ["read", url], {
-      stdio: "pipe",
-      encoding: "utf8",
-      shell: false,
-      timeout: 20000,
-    });
-
-    if (result.status !== 0 || !result.stdout) {
+    let stdout = "";
+    try {
+      const res = await execFileAsync("agent-reach", ["read", url], {
+        encoding: "utf8",
+        shell: false,
+        timeout: 20000,
+        maxBuffer: 5 * 1024 * 1024,
+      });
+      stdout = res.stdout || "";
+    } catch (execErr) {
+      const errDetail = execErr.stderr?.slice(0, 150) || execErr.message || "Empty output";
       return {
         ok: false,
-        error: `agent-reach read failed (exit ${result.status}): ${result.stderr?.slice(0, 150) || "Empty output"}`,
+        error: `agent-reach read failed (exit ${execErr.code ?? 1}): ${errDetail}`,
       };
     }
 
-    const data = JSON.parse(result.stdout.trim());
+    if (!stdout.trim()) {
+      return {
+        ok: false,
+        error: "agent-reach read failed (exit 0): Empty output",
+      };
+    }
+
+    const data = JSON.parse(stdout.trim());
     if (!data.ok) {
       return {
         ok: false,

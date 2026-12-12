@@ -21,6 +21,8 @@ export default function HomeView() {
   const config = useAppStore((state) => state.config);
   const applications = useAppStore((state) => state.applications);
   const scanResults = useAppStore((state) => state.scanResults);
+  const activity = useAppStore((state) => state.activity);
+  const usage = useAppStore((state) => state.usage);
   const setCurrentView = useAppStore((state) => state.setCurrentView);
   const openByokModal = useAppStore((state) => state.openByokModal);
   const openResumeModal = useAppStore((state) => state.openResumeModal);
@@ -33,11 +35,16 @@ export default function HomeView() {
   const setupComplete = hasCv && hasKey;
 
   const strongMatches = applications
-    .filter((a) => ['A', 'B'].includes(String(a.grade || '').toUpperCase()))
+    .filter(
+      (a) =>
+        ['A', 'B'].includes(String(a.grade || '').toUpperCase()) &&
+        !['skipped', 'rejected'].includes(String(a.status || '').toLowerCase())
+    )
     .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0));
 
-  const appliedCount = applications.filter((a) => ['applied', 'interview', 'offer'].includes(a.status)).length;
+  const appliedCount = applications.filter((a) => a.status === 'applied').length;
   const interviewOrOfferCount = applications.filter((a) => ['interview', 'offer'].includes(a.status)).length;
+  const todayCalls = Number(usage?.today ?? 0);
 
   const greetingName = config?.name ? `, ${config.name.split(' ')[0]}` : '';
 
@@ -75,7 +82,7 @@ export default function HomeView() {
               Quick 2-Minute Setup
             </span>
             <h3 style={{ margin: 0, fontSize: '1.12rem', fontWeight: 700 }}>
-              Complete these 2 steps to unlock AI matching &amp; tailored resumes
+              Complete the 2 required steps to unlock AI matching &amp; tailored resumes
             </h3>
           </div>
 
@@ -141,7 +148,7 @@ export default function HomeView() {
                 </div>
                 <h4 style={{ margin: '0 0 6px', fontSize: '1rem', fontWeight: 700 }}>Connect Free Google AI</h4>
                 <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-soft)' }}>
-                  Free Google AI Studio key gives 1,500 job checks/day without any credit card.
+                  Free Google AI Studio key gives 250 job checks/day without any credit card.
                 </p>
               </div>
               <button type="button" className={hasKey ? 'btn btn-secondary btn-sm' : 'btn btn-primary btn-sm'} onClick={openByokModal}>
@@ -372,7 +379,7 @@ export default function HomeView() {
 
                         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: '0.78rem', color: 'var(--text-soft)' }}>
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                            <MapPin size={12} /> {item.location || 'Remote'}
+                            <MapPin size={12} /> {String(item.location || 'Remote').replace(/\s+/g, ' ').trim()}
                           </span>
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                             <BriefcaseBusiness size={12} /> {item.salary_estimate || 'Competitive'}
@@ -394,15 +401,14 @@ export default function HomeView() {
                             </a>
                             {item.ats_score != null ? (
                               <span
-                                className="pill"
+                                className={`pill ${item.ats_score >= 80 ? 'pill-success' : 'pill-warning'}`}
                                 title={`ATS Compatibility Score: ${item.ats_score}%`}
                                 style={{
                                   fontSize: '0.72rem',
                                   fontWeight: 700,
-                                  background: item.ats_score >= 80 ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)',
-                                  color: item.ats_score >= 80 ? '#34d399' : '#fbbf24',
                                   alignSelf: 'center',
-                                  padding: '2px 7px'
+                                  padding: '2px 7px',
+                                  cursor: 'default'
                                 }}
                               >
                                 {item.ats_score}% ATS
@@ -443,6 +449,39 @@ export default function HomeView() {
               </div>
             )}
           </section>
+
+          {Array.isArray(activity) && activity.length > 0 && (
+            <section className="card" aria-label="Recent activity">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 10, flexWrap: 'wrap' }}>
+                <h3 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 700 }}>Recent Activity</h3>
+                <span className="pill" style={{ cursor: 'default', fontSize: '0.76rem' }}>
+                  AI checks today: {todayCalls} / {usage?.limit_estimate || 250}
+                </span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {activity.slice(0, 5).map((item) => (
+                  <div
+                    key={item.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: '8px 12px',
+                      borderRadius: 10,
+                      background: 'var(--surface-2)',
+                      border: '1px solid var(--border)',
+                      fontSize: '0.84rem',
+                      flexWrap: 'wrap'
+                    }}
+                  >
+                    <strong style={{ fontSize: '0.86rem' }}>{item.title}</strong>
+                    <span style={{ color: 'var(--text-soft)', fontSize: '0.8rem' }}>{item.description}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </>
       )}
     </div>

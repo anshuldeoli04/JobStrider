@@ -47,13 +47,24 @@ export function validateEvaluation(raw = {}, context = {}) {
 
   const grade = gradeFromScore(score, context.gradeThresholds || context.grade_thresholds);
 
-  let verdict = String(safe.verdict || "");
-  if (!verdict || verdict === "undefined") {
-    if (grade === "A" || grade === "B") verdict = "Apply Now";
-    else if (grade === "C") verdict = "Apply with Prep";
-    else verdict = "Skip";
-  } else if ((grade === "D" || grade === "F") && /apply/i.test(verdict)) {
+  const rawVerdict = String(safe.verdict || "").trim();
+  let verdict = rawVerdict;
+  if (/^apply\s+with\s+prep$/i.test(verdict)) {
+    verdict = "Apply with Prep";
+  } else if (/^apply\s+now$/i.test(verdict)) {
+    verdict = "Apply Now";
+  } else if (/^skip$/i.test(verdict)) {
     verdict = "Skip";
+  }
+
+  if (grade === "D" || grade === "F") {
+    verdict = "Skip";
+  } else if (grade === "C") {
+    verdict = "Apply with Prep";
+  } else if (!verdict || verdict === "undefined" || verdict === "Skip" || !/apply/i.test(verdict)) {
+    verdict = "Apply Now";
+  } else if (grade === "A" && verdict === "Apply with Prep") {
+    verdict = "Apply Now";
   }
 
   const defaults = {

@@ -1,19 +1,24 @@
+import { useEffect, useState } from 'react';
 import {
   BriefcaseBusiness,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   Eye,
+  FileCheck2,
   FileText,
   Loader2,
+  Mail,
   MapPin,
   Sparkles,
   Trash2,
   AlertTriangle
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { api } from '../../api/client';
 import ModalDialog from './ModalDialog';
-import { STATUS_OPTIONS, getGradeLabel, isSafeUrl } from '../../utils/jobHelpers';
+import { STATUS_OPTIONS, getGradeLabel, getStatusLabel, isSafeUrl } from '../../utils/jobHelpers';
 import { findMatchingAffiliateTracks, MOCK_INTERVIEW_PARTNER } from '../../utils/affiliatePartners';
 import { AffiliateSkillCard, MockInterviewCard } from './AffiliateSkillCard';
 
@@ -25,11 +30,87 @@ export default function JobDetailDrawer() {
   const runResume = useAppStore((state) => state.runResume);
   const tailoringId = useAppStore((state) => state.tailoringId);
   const openResumePreview = useAppStore((state) => state.openResumePreview);
+  const pushToast = useAppStore((state) => state.pushToast);
+
+  const [atsInfo, setAtsInfo] = useState(null);
+  const [loadingAts, setLoadingAts] = useState(false);
+  const [outreachInfo, setOutreachInfo] = useState(null);
+  const [loadingOutreach, setLoadingOutreach] = useState(false);
+  const [prepLoading, setPrepLoading] = useState(false);
+  const [generatedPrep, setGeneratedPrep] = useState(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+
+  useEffect(() => {
+    setAtsInfo(null);
+    setOutreachInfo(null);
+    setGeneratedPrep(null);
+    setConfirmingDelete(false);
+  }, [job?.id]);
 
   const grade = (job?.grade || 'C').toUpperCase();
   const score = Number(job?.score || 0);
   const isTailoring = Boolean(job && tailoringId === job.id);
   const applyLink = job?.apply_url || job?.url;
+  const cleanLocation = String(job?.location || 'Remote / India').replace(/\s+/g, ' ').trim();
+  const normalizedStatus =
+    job?.status === 'discovered' || job?.status === 'new' ? 'evaluated' : job?.status || 'evaluated';
+  const badgeText =
+    normalizedStatus !== 'evaluated' ? getStatusLabel(normalizedStatus) : (job?.verdict || getGradeLabel(grade));
+  const activePrep = generatedPrep || job?.interview_prep;
+
+  const handleLoadAts = async () => {
+    if (!job?.id) return;
+    setLoadingAts(true);
+    try {
+      const res = await api.getAtsReport(job.id);
+      setAtsInfo(res);
+    } catch (err) {
+      pushToast({ type: 'error', title: 'ATS audit failed', message: err?.response?.data?.error || err.message });
+    } finally {
+      setLoadingAts(false);
+    }
+  };
+
+  const handleLoadOutreach = async () => {
+    if (!job?.id) return;
+    setLoadingOutreach(true);
+    try {
+      const res = await api.getOutreachDrafts(job.id);
+      setOutreachInfo(res);
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Outreach draft failed', message: err?.response?.data?.error || err.message });
+    } finally {
+      setLoadingOutreach(false);
+    }
+  };
+
+  const handleGeneratePrep = async () => {
+    if (!job?.id) return;
+    setPrepLoading(true);
+    try {
+      const res = await api.generateInterviewPrep(job.id);
+      if (res?.prepData) {
+        setGeneratedPrep(res.prepData);
+        pushToast({ type: 'success', title: 'Interview prep ready', message: 'Generated STAR stories and technical questions.' });
+      }
+    } catch (err) {
+      pushToast({ type: 'error', title: 'Interview prep failed', message: err?.response?.data?.error || err.message });
+    } finally {
+      setPrepLoading(false);
+    }
+  };
+
+  const copyText = (text, label) => {
+    if (!text) return;
+    if (!navigator.clipboard?.writeText) {
+      pushToast({ type: 'error', title: 'Copy failed', message: 'Clipboard access is unavailable in this browser context.' });
+      return;
+    }
+    navigator.clipboard.writeText(text).then(
+      () => pushToast({ type: 'success', title: 'Copied', message: `${label} copied to clipboard.` }),
+      () => pushToast({ type: 'error', title: 'Copy failed', message: `Could not copy ${label.toLowerCase()} to clipboard.` })
+    );
+  };
 
   return (
     <ModalDialog
@@ -37,20 +118,43 @@ export default function JobDetailDrawer() {
       onClose={close}
       variant="drawer"
       title={job ? `${job.company || 'Company'} — ${job.role || 'Role'}` : 'Job Details'}
-      subtitle={job ? `${job.location || 'Remote'} • ${job.salary_estimate || 'Salary not listed'}` : ''}
+      subtitle={job ? `${cleanLocation} • ${job.salary_estimate || 'Salary not listed'}` : ''}
       icon={<span className={`grade-badge grade-${grade.toLowerCase()}`}>{grade}</span>}
       footer={
         job ? (
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              style={{ color: 'var(--danger)' }}
-              onClick={() => deleteApplication(job.id)}
-            >
-              <Trash2 size={14} />
-              <span>Remove</span>
-            </button>
+            {confirmingDelete ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.8rem', color: 'var(--danger)', fontWeight: 600 }}>Remove this job?</span>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  onClick={() => {
+                    setConfirmingDelete(false);
+                    deleteApplication(job.id);
+                  }}
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setConfirmingDelete(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ color: 'var(--danger)' }}
+                onClick={() => setConfirmingDelete(true)}
+              >
+                <Trash2 size={14} />
+                <span>Remove</span>
+              </button>
+            )}
 
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {isSafeUrl(applyLink) ? (
@@ -60,7 +164,7 @@ export default function JobDetailDrawer() {
                 </a>
               ) : null}
 
-              {job.resume_html ? (
+              {(job.resume_pdf || job.resume_html) ? (
                 <button
                   type="button"
                   className="btn btn-soft btn-sm"
@@ -68,7 +172,8 @@ export default function JobDetailDrawer() {
                     openResumePreview({
                       title: `${job.company} — ${job.role} Resume`,
                       htmlUrl: job.resume_html,
-                      pdfUrl: job.resume_pdf
+                      pdfUrl: job.resume_pdf,
+                      atsReport: job.ats_report
                     })
                   }
                 >
@@ -123,7 +228,7 @@ export default function JobDetailDrawer() {
                   {score.toFixed(1)} / 10
                 </span>
                 <span className="pill pill-accent" style={{ cursor: 'default' }}>
-                  {job.verdict || getGradeLabel(grade)}
+                  {badgeText}
                 </span>
               </div>
             </div>
@@ -150,7 +255,7 @@ export default function JobDetailDrawer() {
           {/* Meta badges */}
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: '0.84rem', color: 'var(--text-soft)' }}>
             <span className="pill" style={{ cursor: 'default' }}>
-              <MapPin size={13} /> {job.location || 'Remote / India'}
+              <MapPin size={13} /> {cleanLocation}
             </span>
             <span className="pill" style={{ cursor: 'default' }}>
               <BriefcaseBusiness size={13} /> {job.salary_estimate || 'Salary not listed'}
@@ -201,29 +306,250 @@ export default function JobDetailDrawer() {
           )}
 
           {/* Interview Prep */}
-          {Boolean(job.interview_prep) && (
-            <div>
-              <h3 style={{ margin: '0 0 8px', fontSize: '0.92rem', fontWeight: 700 }}>Likely Interview Questions</h3>
-              {Array.isArray(job.interview_prep) && job.interview_prep.length > 0 ? (
-                <ol style={{ margin: 0, paddingInlineStart: 20, display: 'flex', flexDirection: 'column', gap: 6, fontSize: '0.88rem', color: 'var(--text-soft)' }}>
-                  {job.interview_prep.map((q, idx) => (
-                    <li key={idx}>{typeof q === 'string' ? q : q.question || JSON.stringify(q)}</li>
-                  ))}
-                </ol>
-              ) : typeof job.interview_prep === 'object' ? (
-                <ol style={{ margin: 0, paddingInlineStart: 20, display: 'flex', flexDirection: 'column', gap: 6, fontSize: '0.88rem', color: 'var(--text-soft)' }}>
-                  {[
-                    ...(Array.isArray(job.interview_prep.technical_questions) ? job.interview_prep.technical_questions : []),
-                    ...(Array.isArray(job.interview_prep.behavioral_questions) ? job.interview_prep.behavioral_questions : [])
-                  ].slice(0, 8).map((item, idx) => (
-                    <li key={idx}>{typeof item === 'string' ? item : item.question || JSON.stringify(item)}</li>
-                  ))}
-                </ol>
-              ) : null}
-
-              {score >= 6.5 && <MockInterviewCard partner={MOCK_INTERVIEW_PARTNER} />}
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+              <h3 style={{ margin: 0, fontSize: '0.92rem', fontWeight: 700 }}>Interview Prep &amp; Questions</h3>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                disabled={prepLoading}
+                onClick={handleGeneratePrep}
+              >
+                {prepLoading ? <Loader2 size={13} className="spin-animation" /> : <Sparkles size={13} />}
+                <span>{prepLoading ? 'Generating...' : activePrep && !Array.isArray(activePrep) ? 'Refresh Prep Dossier' : 'Generate AI Prep Dossier'}</span>
+              </button>
             </div>
-          )}
+            {Array.isArray(activePrep) && activePrep.length > 0 ? (
+              <ol style={{ margin: 0, paddingInlineStart: 20, display: 'flex', flexDirection: 'column', gap: 6, fontSize: '0.88rem', color: 'var(--text-soft)' }}>
+                {activePrep.map((q, idx) => (
+                  <li key={idx}>{typeof q === 'string' ? q : q.question || JSON.stringify(q)}</li>
+                ))}
+              </ol>
+            ) : activePrep && typeof activePrep === 'object' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {activePrep.company_overview && (
+                  <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-soft)' }}>
+                    <strong>Company Context:</strong> {activePrep.company_overview}
+                  </p>
+                )}
+                {activePrep.role_mission && (
+                  <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-soft)' }}>
+                    <strong>Role Mission:</strong> {activePrep.role_mission}
+                  </p>
+                )}
+
+                {Array.isArray(activePrep.behavioral_questions) && activePrep.behavioral_questions.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <strong style={{ fontSize: '0.84rem' }}>Behavioral Questions (STAR Stories)</strong>
+                    {activePrep.behavioral_questions.map((bq, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          padding: 10,
+                          borderRadius: 10,
+                          background: 'var(--surface-2)',
+                          border: '1px solid var(--border)',
+                          fontSize: '0.83rem',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <strong>{bq.question}</strong>
+                          {bq.target_competency && (
+                            <span className="pill pill-accent" style={{ cursor: 'default', fontSize: '0.7rem', padding: '2px 7px' }}>
+                              {bq.target_competency}
+                            </span>
+                          )}
+                        </div>
+                        {bq.star_story && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, color: 'var(--text-soft)' }}>
+                            {bq.star_story.situation && <div><strong>Situation:</strong> {bq.star_story.situation}</div>}
+                            {bq.star_story.task && <div><strong>Task:</strong> {bq.star_story.task}</div>}
+                            {bq.star_story.action && <div><strong>Action:</strong> {bq.star_story.action}</div>}
+                            {bq.star_story.result && <div><strong>Result:</strong> {bq.star_story.result}</div>}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {Array.isArray(activePrep.technical_questions) && activePrep.technical_questions.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <strong style={{ fontSize: '0.84rem' }}>Technical Deep Dives</strong>
+                    {activePrep.technical_questions.map((tq, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          padding: 10,
+                          borderRadius: 10,
+                          background: 'var(--surface-2)',
+                          border: '1px solid var(--border)',
+                          fontSize: '0.83rem',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <strong>{tq.question}</strong>
+                          {tq.topic && (
+                            <span className="pill" style={{ cursor: 'default', fontSize: '0.7rem', padding: '2px 7px' }}>
+                              {tq.topic}
+                            </span>
+                          )}
+                        </div>
+                        {Array.isArray(tq.key_talking_points) && tq.key_talking_points.length > 0 && (
+                          <ul style={{ margin: '2px 0 0', paddingInlineStart: 18, color: 'var(--text-soft)' }}>
+                            {tq.key_talking_points.map((pt, pIdx) => (
+                              <li key={pIdx}>{pt}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {Array.isArray(activePrep.gap_bridges) && activePrep.gap_bridges.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <strong style={{ fontSize: '0.84rem', color: 'var(--warning)' }}>Skill Gap Bridges</strong>
+                    {activePrep.gap_bridges.map((gb, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          padding: 10,
+                          borderRadius: 10,
+                          background: 'var(--surface-2)',
+                          border: '1px solid var(--warning-border)',
+                          fontSize: '0.83rem'
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, marginBottom: 4 }}>{gb.missing_skill}</div>
+                        <div style={{ color: 'var(--text-soft)' }}>{gb.suggested_bridge}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {Array.isArray(activePrep.questions_for_interviewer) && activePrep.questions_for_interviewer.length > 0 && (
+                  <div>
+                    <strong style={{ fontSize: '0.84rem' }}>Questions to Ask the Interviewer</strong>
+                    <ol style={{ margin: '4px 0 0', paddingInlineStart: 20, display: 'flex', flexDirection: 'column', gap: 4, fontSize: '0.84rem', color: 'var(--text-soft)' }}>
+                      {activePrep.questions_for_interviewer.map((q, idx) => (
+                        <li key={idx}>{q}</li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-muted)' }}>
+                Generate a tailored dossier with STAR stories, technical deep-dives, and gap bridges.
+              </p>
+            )}
+
+            {score >= 6.5 && <MockInterviewCard partner={MOCK_INTERVIEW_PARTNER} />}
+          </div>
+
+          {/* Outreach & ATS Audit Tools */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={loadingOutreach}
+                onClick={handleLoadOutreach}
+              >
+                {loadingOutreach ? <Loader2 size={13} className="spin-animation" /> : <Mail size={13} />}
+                <span>{loadingOutreach ? 'Drafting...' : 'Outreach & Follow-up Drafts'}</span>
+              </button>
+
+              {job.resume_pdf && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={loadingAts}
+                  onClick={handleLoadAts}
+                >
+                  {loadingAts ? <Loader2 size={13} className="spin-animation" /> : <FileCheck2 size={13} />}
+                  <span>{loadingAts ? 'Auditing...' : 'ATS Resume Audit'}</span>
+                </button>
+              )}
+            </div>
+
+            {atsInfo && (
+              <div style={{ padding: 12, borderRadius: 12, background: 'var(--surface-2)', border: '1px solid var(--border)', fontSize: '0.84rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <strong>ATS Audit Score</strong>
+                  <span className="pill pill-success" style={{ cursor: 'default' }}>
+                    {atsInfo.atsScore != null ? `${atsInfo.atsScore}/100` : 'N/A'}
+                  </span>
+                </div>
+                {(() => {
+                  const issues =
+                    atsInfo.atsReport?.issues?.length
+                      ? atsInfo.atsReport.issues
+                      : atsInfo.atsReport?.recommendations?.length
+                      ? atsInfo.atsReport.recommendations
+                      : atsInfo.atsReport?.flags?.length
+                      ? atsInfo.atsReport.flags
+                      : [];
+                  return issues.length > 0 ? (
+                    <ul style={{ margin: '4px 0 0', paddingInlineStart: 18, color: 'var(--warning)' }}>
+                      {issues.map((issue, i) => (
+                        <li key={i}>{issue}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <span style={{ color: 'var(--text-soft)' }}>
+                      {atsInfo.message || 'Formatting and parsability checks passed.'}
+                    </span>
+                  );
+                })()}
+              </div>
+            )}
+
+            {outreachInfo && (
+              <div style={{ padding: 12, borderRadius: 12, background: 'var(--surface-2)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 10, fontSize: '0.84rem' }}>
+                {outreachInfo.linkedIn && (
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <strong>LinkedIn Connect Note</strong>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyText(outreachInfo.linkedIn, 'LinkedIn note')}>
+                        <Copy size={12} /> Copy
+                      </button>
+                    </div>
+                    <p style={{ margin: 0, color: 'var(--text-soft)', whiteSpace: 'pre-wrap' }}>{outreachInfo.linkedIn}</p>
+                  </div>
+                )}
+                {outreachInfo.email && (
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <strong>Follow-up Email ({outreachInfo.email.subject})</strong>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyText(`Subject: ${outreachInfo.email.subject}\n\n${outreachInfo.email.body}`, 'Follow-up email')}>
+                        <Copy size={12} /> Copy
+                      </button>
+                    </div>
+                    <p style={{ margin: 0, color: 'var(--text-soft)', whiteSpace: 'pre-wrap' }}>{outreachInfo.email.body}</p>
+                  </div>
+                )}
+                {outreachInfo.coverNote && (
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <strong>Tailored Cover Note</strong>
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyText(outreachInfo.coverNote, 'Cover note')}>
+                        <Copy size={12} /> Copy
+                      </button>
+                    </div>
+                    <p style={{ margin: 0, color: 'var(--text-soft)', whiteSpace: 'pre-wrap' }}>{outreachInfo.coverNote}</p>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Action Items & Negotiation */}
           {(job.negotiation_note || (Array.isArray(job.action_items) && job.action_items.length > 0)) && (

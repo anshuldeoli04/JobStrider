@@ -153,7 +153,7 @@ export default function ByokModal() {
           <Sparkles size={18} style={{ color: 'var(--accent)', flexShrink: 0, marginTop: 2 }} />
           <div style={{ fontSize: '0.86rem', lineHeight: 1.55, color: 'var(--text-soft)' }}>
             <strong style={{ color: 'var(--text)' }}>100% Free &amp; Private:</strong> Google gives you up to{' '}
-            <strong style={{ color: 'var(--text)' }}>1,500 free AI checks per day</strong> with no card required. Your
+            <strong style={{ color: 'var(--text)' }}>250 free AI checks per day</strong> with no card required. Your
             key stays only on this computer.
           </div>
         </div>
@@ -260,8 +260,8 @@ export default function ByokModal() {
             onChange={(e) => setModel(e.target.value)}
           >
             <option value="gemini-2.5-flash">Fast &amp; Free (Recommended — Gemini 2.5 Flash)</option>
-            <option value="gemini-1.5-flash">Balanced &amp; Steady (Gemini 1.5 Flash)</option>
-            <option value="gemini-1.5-pro">Deep Reasoning (Gemini 1.5 Pro)</option>
+            <option value="gemini-2.5-pro">Deep Reasoning (Gemini 2.5 Pro)</option>
+            <option value="gemini-2.0-flash">Balanced Fallback (Gemini 2.0 Flash)</option>
           </select>
         </div>
 

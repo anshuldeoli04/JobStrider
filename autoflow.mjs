@@ -47,14 +47,17 @@ Options:
     return { ok: true };
   }
 
-  console.clear();
+  const options = parseArgs();
+  const interactiveSession = isInteractive(options);
+  const nonInteractive = process.argv.includes("--non-interactive") || options.ci;
+  if (!nonInteractive && process.stdout.isTTY) {
+    console.clear();
+  }
   logger.info("============================================================");
   logger.info("               JobStrider AutoFlow v4");
   logger.info("       Interactive AI Job Search & Auto-Tailoring");
   logger.info("============================================================\n");
 
-  const options = parseArgs();
-  const interactiveSession = isInteractive(options);
   backupIfNeeded();
   const beforeApps = loadApplications();
   const failures = [];
@@ -63,6 +66,7 @@ Options:
   // STEP 1: Scan
   if (!options.skipScan) {
     const scannerArgs = ["--non-interactive", "--skip-evaluate-prompt"];
+    if (nonInteractive) scannerArgs.push("--headless");
     if (options.sources) scannerArgs.push(`--sources=${options.sources}`);
     if (options.keywords) scannerArgs.push(`--keywords=${options.keywords}`);
 
@@ -166,8 +170,10 @@ Options:
       }
     } else {
       if (options.autoTailor || options.autoConfirm) {
-        let pool = candidatePool.filter((j) => j.grade === "A");
-        if (pool.length === 0 && options.autoConfirm) pool = candidatePool.filter((j) => j.grade === "B");
+        const allowedGrades = Array.isArray(options.strongGrades) && options.strongGrades.length > 0
+          ? options.strongGrades
+          : ["A", "B"];
+        const pool = candidatePool.filter((j) => allowedGrades.includes(j.grade));
         selectedToTailor = pool.slice(0, options.tailorTop || 3);
       }
     }
@@ -180,7 +186,7 @@ Options:
     console.log(`\n📄 Generating tailored resume for ${selectedToTailor.length} selected job(s)...`);
     for (const job of selectedToTailor) {
       console.log(`\n⏳ Tailoring resume for ${job.company} — ${job.role} (ID: ${job.id})...`);
-      const code = await runManagedScript("resume-builder.mjs", [`--job-id=${job.id}`]);
+      const code = await runManagedScript("resume-builder.mjs", [`--job-id=${job.id}`, "--non-interactive"]);
       if (code !== 0) logger.warn(`Resume builder failed for ${job.company} with code ${code}`);
     }
 

@@ -1,7 +1,26 @@
 export function isSafeUrl(url) {
   if (typeof url !== 'string') return false;
   const trimmed = url.trim().toLowerCase();
+  if (trimmed.startsWith('//')) return false;
   return trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('/');
+}
+
+export function cleanJobText(text) {
+  if (!text || typeof text !== 'string') return '';
+  const decodePass = (s) =>
+    s
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'")
+      .replace(/&nbsp;/gi, ' ');
+  return decodePass(decodePass(text))
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export function getGradeLabel(grade) {
@@ -33,6 +52,10 @@ export function getStatusLabel(status) {
       return 'Interviewing';
     case 'offer':
       return 'Offer';
+    case 'rejected':
+      return 'Rejected';
+    case 'withdrawn':
+      return 'Withdrawn';
     case 'skipped':
       return 'Skipped';
     default:
@@ -45,6 +68,8 @@ export const STATUS_OPTIONS = [
   { value: 'applied', label: 'Applied' },
   { value: 'interview', label: 'Interviewing' },
   { value: 'offer', label: 'Offer' },
+  { value: 'rejected', label: 'Rejected' },
+  { value: 'withdrawn', label: 'Withdrawn' },
   { value: 'skipped', label: 'Skipped' }
 ];
 

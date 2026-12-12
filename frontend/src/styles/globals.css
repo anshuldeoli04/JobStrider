@@ -1,5 +1,10 @@
 @import './variables.css';
 
+:root {
+  --font-main: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+}
+
 *,
 *::before,
 *::after {
@@ -337,7 +342,11 @@ textarea {
     padding: 10px 16px;
   }
   .main-content {
-    padding: 18px 16px 88px;
+    padding: 18px 16px 104px;
+  }
+  .toast-viewport {
+    inset-block-end: 84px;
+    inset-inline: 12px;
   }
   .mobile-nav-bar {
     position: fixed;
@@ -371,6 +380,40 @@ textarea {
   .mobile-nav-btn[aria-current='page'] {
     color: var(--accent);
     background: var(--accent-soft);
+  }
+}
+
+@media (max-width: 720px) {
+  .topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 14px;
+  }
+  .topbar-left {
+    width: 100%;
+  }
+  .topbar-title {
+    font-size: 1rem;
+    white-space: normal;
+  }
+  .topbar-actions {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .loading-label {
+    inset-block-start: auto;
+    inset-block-end: 76px;
+    inset-inline-end: 12px;
+  }
+  .toast-viewport {
+    inset-block-end: 124px;
+    inset-inline: 12px;
+  }
+  .toast {
+    min-width: 0;
+    max-width: 100%;
   }
 }
 
@@ -628,10 +671,6 @@ textarea {
   border-color: var(--danger);
 }
 
-:is(.input, .select, .textarea):is(:user-valid) {
-  border-color: var(--success-border);
-}
-
 .select-compact {
   min-height: 36px;
   padding: 5px 10px;
@@ -648,7 +687,6 @@ textarea {
 .chip-list {
   display: flex;
   flex-wrap: wrap;
-  flex-wrap: balance;
   gap: 8px;
 }
 
@@ -685,19 +723,23 @@ textarea {
 
 .grid-2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: 18px;
+}
+
+fieldset {
+  min-inline-size: 0;
 }
 
 .grid-3 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
   gap: 16px;
 }
 
 .grid-4 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
   gap: 14px;
 }
 
@@ -841,6 +883,12 @@ dialog.native-dialog::backdrop {
   flex-shrink: 0;
 }
 
+.modal-close {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px;
+}
+
 /* ========================================================================== */
 /* Toast & Progress Loading Strip                                             */
 /* ========================================================================== */
@@ -876,18 +924,47 @@ dialog.native-dialog::backdrop {
 
 .toast-viewport {
   position: fixed;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+  inset-block-start: auto;
+  inset-inline-start: auto;
   inset-block-end: 22px;
   inset-inline-end: 22px;
-  z-index: 70;
+  z-index: 120;
   display: flex;
   flex-direction: column;
   gap: 10px;
   pointer-events: none;
 }
 
+.toast-dismiss {
+  margin-inline-start: auto;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 4px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.toast-dismiss:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
 @media (max-width: 960px) {
   .toast-viewport {
-    inset-block-end: 78px;
+    inset-block-end: 84px;
     inset-inline: 12px;
   }
 }

@@ -12,8 +12,17 @@ echo.
 node --version >nul 2>&1
 if %errorlevel% neq 0 (
     echo  [ERROR] Node.js not found!
-    echo  Please download and install Node.js LTS (>= 20.0.0) from https://nodejs.org/
+    echo  Please download and install Node.js LTS (^>= 20.0.0^) from https://nodejs.org/
     echo  Then run this setup script again.
+    pause
+    exit /b 1
+)
+
+node -e "process.exit(parseInt(process.versions.node.split('.')[0], 10) >= 20 ? 0 : 1)" >nul 2>&1
+if %errorlevel% neq 0 (
+    echo  [ERROR] Node.js v20+ is required! Current version:
+    node --version
+    echo  Please download and install Node.js LTS (^>= 20.0.0^) from https://nodejs.org/
     pause
     exit /b 1
 )
@@ -23,7 +32,7 @@ node --version
 echo.
 
 echo  [*] Installing dependencies...
-npm install
+call npm install
 if %errorlevel% neq 0 (
     echo  [ERROR] npm install failed. Please check your internet connection.
     pause
@@ -32,8 +41,20 @@ if %errorlevel% neq 0 (
 echo  [OK] Dependencies installed.
 echo.
 
+if exist "frontend\package.json" (
+    echo  [*] Installing frontend dependencies...
+    call npm --prefix frontend install
+    if %errorlevel% neq 0 (
+        echo  [ERROR] Frontend npm install failed. Please check your internet connection.
+        pause
+        exit /b 1
+    )
+    echo  [OK] Frontend dependencies installed.
+    echo.
+)
+
 echo  [*] Installing Playwright Chromium browser...
-npx playwright install chromium
+call npx playwright install chromium
 if %errorlevel% neq 0 (
     echo  [WARN] Chromium installation failed. You can retry with: npx playwright install chromium
 ) else (
@@ -77,6 +98,8 @@ if %errorlevel% equ 0 (
     echo  Opening .env in Notepad...
     timeout /t 2 >nul
     start notepad .env
+    echo  Save your .env file in Notepad, then press any key to run verification...
+    pause >nul
     echo.
 )
 

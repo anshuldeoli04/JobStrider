@@ -1,13 +1,14 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpDown,
   CheckCircle2,
   Compass,
   ExternalLink,
-  Eye,
   Loader2,
   MapPin,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Square,
@@ -27,6 +28,7 @@ export default function DiscoverView() {
   const runScan = useAppStore((state) => state.runScan);
   const stopScan = useAppStore((state) => state.stopScan);
   const runEvaluate = useAppStore((state) => state.runEvaluate);
+  const stopEvaluate = useAppStore((state) => state.stopEvaluate);
   const saveConfig = useAppStore((state) => state.saveConfig);
   const setCurrentView = useAppStore((state) => state.setCurrentView);
   const openResumeModal = useAppStore((state) => state.openResumeModal);
@@ -46,6 +48,7 @@ export default function DiscoverView() {
   const [statusTab, setStatusTab] = useState('all'); // 'all' | 'scored' | 'pending'
   const [sortBy, setSortBy] = useState('grade_desc'); // 'grade_desc' | 'grade_asc' | 'company'
   const [page, setPage] = useState(1);
+  const [isStartingScan, setIsStartingScan] = useState(false);
 
   const roleInputId = useId();
   const cityInputId = useId();
@@ -58,8 +61,12 @@ export default function DiscoverView() {
 
   const hasCv = Boolean(config?.has_cv);
   const hasKey = Boolean(config?.has_key);
+  const canEvaluate = Boolean(hasKey || (config?.has_groq_key && config?.allow_groq_scoring_fallback));
   const isScanning = activeScan?.status === 'running';
-  const isBatchScoring = activeEvaluation?.status === 'running';
+  const scanMode = activeScan?.mode || null;
+  const isBatchScoring = activeEvaluation?.status === 'running' && activeEvaluation?.mode === 'scanned';
+  const batchEvalLogs = Array.isArray(activeEvaluation?.logs) ? activeEvaluation.logs : [];
+  const evaluatingTargetKey = activeEvaluation?.status === 'running' ? activeEvaluation?.targetKey : null;
 
   const toggleItem = (list, setList, value) => {
     const exists = list.some((item) => item.toLowerCase() === value.toLowerCase());
@@ -95,22 +102,28 @@ export default function DiscoverView() {
   };
 
   const startJobSearch = async (mode) => {
+    if (isStartingScan || isScanning) return;
     if (selectedSources.length === 0) {
       pushToast({ type: 'warning', title: 'Select a job board', message: 'Choose at least one job source below.' });
       return;
     }
-    const disabledSources = JOB_BOARDS.map((b) => b.id).filter((id) => !selectedSources.includes(id));
-    await saveConfig({
-      target_roles: roles,
-      target_locations: locations,
-      disabled_sources: disabledSources
-    });
-    await runScan({
-      mode,
-      sources: selectedSources,
-      keywords: roles.join(', '),
-      limit: 10
-    });
+    setIsStartingScan(true);
+    try {
+      const disabledSources = JOB_BOARDS.map((b) => b.id).filter((id) => !selectedSources.includes(id));
+      await saveConfig({
+        target_roles: roles,
+        target_locations: locations,
+        disabled_sources: disabledSources
+      });
+      await runScan({
+        mode,
+        sources: selectedSources,
+        keywords: roles.join(', '),
+        limit: 10
+      });
+    } finally {
+      setIsStartingScan(false);
+    }
   };
 
   const appLookup = useMemo(() => {
@@ -134,11 +147,17 @@ export default function DiscoverView() {
     const grade = job.grade || match?.grade;
     const score = job.score != null ? job.score : match?.score != null ? match.score : null;
     const verdict = job.verdict || match?.verdict;
+    const evaluated = Boolean(grade || (score != null && !isNaN(Number(score))));
+    const isFailed = !evaluated && (job.status === 'failed' || Boolean(job.last_error));
     return {
-      evaluated: Boolean(grade || (score != null && !isNaN(Number(score)))),
+      evaluated,
+      isFailed,
+      lastError: job.last_error || null,
       grade: grade ? String(grade).toUpperCase() : null,
       score: score != null && !isNaN(Number(score)) ? Number(score) : null,
       verdict,
+      evaluated_by: job.evaluated_by || match?.evaluated_by || null,
+      needs_gemini_recheck: Boolean(job.needs_gemini_recheck || match?.needs_gemini_recheck),
       appMatch: match
     };
   };
@@ -147,17 +166,28 @@ export default function DiscoverView() {
     () => scanResults.filter((j) => getJobEvaluation(j).evaluated).length,
     [scanResults, appLookup]
   );
-  const pendingCount = Math.max(0, scanResults.length - scoredCount);
+  const failedCount = useMemo(
+    () => scanResults.filter((j) => getJobEvaluation(j).isFailed).length,
+    [scanResults, appLookup]
+  );
+  const pendingCount = useMemo(
+    () => scanResults.filter((j) => {
+      const info = getJobEvaluation(j);
+      return !info.evaluated && j.status !== 'failed';
+    }).length,
+    [scanResults, appLookup]
+  );
 
   const filteredScans = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     const list = scanResults.filter((item) => {
       const evalInfo = getJobEvaluation(item);
       if (statusTab === 'scored' && !evalInfo.evaluated) return false;
-      if (statusTab === 'pending' && evalInfo.evaluated) return false;
+      if (statusTab === 'pending' && (evalInfo.evaluated || item.status === 'failed')) return false;
+      if (statusTab === 'failed' && !evalInfo.isFailed) return false;
 
       if (!q) return true;
-      const haystack = `${item.company || ''} ${item.role || item.title || ''} ${item.location || ''} ${item.source || ''} ${evalInfo.grade || ''} ${evalInfo.verdict || ''} Grade ${evalInfo.grade || ''}`.toLowerCase();
+      const haystack = `${item.company || ''} ${item.role || item.title || ''} ${item.location || ''} ${item.source || ''} ${evalInfo.grade || ''} ${evalInfo.verdict || ''} ${item.last_error || ''} Grade ${evalInfo.grade || ''}`.toLowerCase();
       return haystack.includes(q);
     });
 
@@ -183,14 +213,14 @@ export default function DiscoverView() {
       }
 
       if (sortBy === 'grade_asc') {
-        // Low to High by Grade and Score
+        // Low to High by Grade and Score (keep evaluated jobs ahead of unscored)
         if (evalA.evaluated && evalB.evaluated) {
           const diffGrade = (GRADE_WEIGHT[evalA.grade] || 0) - (GRADE_WEIGHT[evalB.grade] || 0);
           if (diffGrade !== 0) return diffGrade;
           return (Number(evalA.score) || 0) - (Number(evalB.score) || 0);
         }
-        if (evalA.evaluated && !evalB.evaluated) return 1;
-        if (!evalA.evaluated && evalB.evaluated) return -1;
+        if (evalA.evaluated && !evalB.evaluated) return -1;
+        if (!evalA.evaluated && evalB.evaluated) return 1;
         return 0;
       }
 
@@ -220,14 +250,14 @@ export default function DiscoverView() {
               Click roles and cities to select them, then press Search.
             </p>
           </div>
-          {(!hasCv || !hasKey) && (
+          {(!hasCv || !canEvaluate) && (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {!hasCv && (
                 <button type="button" className="btn btn-soft btn-sm" onClick={openResumeModal}>
                   Add Resume First
                 </button>
               )}
-              {!hasKey && (
+              {!canEvaluate && (
                 <button type="button" className="btn btn-soft btn-sm" onClick={openByokModal}>
                   Connect Free AI
                 </button>
@@ -378,22 +408,22 @@ export default function DiscoverView() {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={isScanning || !hasCv || !hasKey}
+              disabled={isStartingScan || isScanning || !hasCv || !canEvaluate}
               onClick={() => startJobSearch('autoflow')}
-              title={!hasCv || !hasKey ? 'Add your Resume and Free Google AI key first to auto-score jobs' : ''}
+              title={!hasCv || !canEvaluate ? 'Add your Resume and Free Google AI key first to auto-score jobs' : ''}
             >
-              {isScanning ? <Loader2 size={16} className="spin-animation" /> : <Sparkles size={16} />}
-              <span>{isScanning ? 'Searching & Scoring...' : 'Search & Score Best Matches'}</span>
+              {isScanning && scanMode === 'autoflow' ? <Loader2 size={16} className="spin-animation" /> : <Sparkles size={16} />}
+              <span>{isScanning && scanMode === 'autoflow' ? 'Searching & Scoring...' : 'Search & Score Best Matches'}</span>
             </button>
 
             <button
               type="button"
               className="btn btn-secondary"
-              disabled={isScanning}
+              disabled={isStartingScan || isScanning}
               onClick={() => startJobSearch('scan')}
             >
-              <Zap size={16} />
-              <span>Fetch Job List Only</span>
+              {isScanning && scanMode === 'scan' ? <Loader2 size={16} className="spin-animation" /> : <Zap size={16} />}
+              <span>{isScanning && scanMode === 'scan' ? 'Fetching Jobs...' : 'Fetch Job List Only'}</span>
             </button>
 
             {isScanning && (
@@ -447,6 +477,47 @@ export default function DiscoverView() {
         </section>
       )}
 
+      {/* Live Batch Scoring Progress Card */}
+      {(isBatchScoring || (activeEvaluation?.mode === 'scanned' && batchEvalLogs.length > 0)) && (
+        <section className="card" aria-live="polite">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              {isBatchScoring ? (
+                <Loader2 size={18} className="spin-animation" style={{ color: 'var(--accent)' }} />
+              ) : (
+                <CheckCircle2
+                  size={18}
+                  style={{ color: activeEvaluation.status === 'error' ? 'var(--danger)' : 'var(--success)' }}
+                />
+              )}
+              <strong style={{ fontSize: '0.96rem' }}>
+                {isBatchScoring
+                  ? 'AI is scoring discovered jobs against your resume...'
+                  : activeEvaluation.status === 'error'
+                    ? activeEvaluation.error || 'Batch scoring ended with an issue'
+                    : 'Batch scoring complete'}
+              </strong>
+            </div>
+
+            {isBatchScoring && (
+              <button type="button" className="btn btn-danger btn-sm" onClick={stopEvaluate}>
+                <Square size={14} />
+                <span>Stop</span>
+              </button>
+            )}
+          </div>
+
+          <details className="clean-details" open={isBatchScoring}>
+            <summary>Show batch scoring logs ({batchEvalLogs.length} steps)</summary>
+            <div className="log-box">
+              {batchEvalLogs.map((line, i) => (
+                <div key={i}>{line}</div>
+              ))}
+            </div>
+          </details>
+        </section>
+      )}
+
       {/* Discovered Jobs List */}
       <section className="card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
@@ -490,30 +561,54 @@ export default function DiscoverView() {
                 >
                   Pending ({pendingCount})
                 </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${statusTab === 'failed' ? 'btn-secondary' : 'btn-ghost'}`}
+                  style={{ minHeight: 30, padding: '4px 10px', fontSize: '0.8rem' }}
+                  onClick={() => { setStatusTab('failed'); setPage(1); }}
+                >
+                  Failed ({failedCount})
+                </button>
               </div>
             )}
 
-            {pendingCount > 0 && hasCv && hasKey && (
+            {(pendingCount > 0 || failedCount > 0) && hasCv && canEvaluate && (
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={isBatchScoring}
-                  onClick={() => runEvaluate({ mode: 'scanned', limit: pendingCount })}
-                  title={`Score all ${pendingCount} remaining openings with AI`}
-                >
-                  {isBatchScoring ? <Loader2 size={14} className="spin-animation" /> : <Sparkles size={14} />}
-                  <span>{isBatchScoring ? 'Scoring...' : `Score All (${pendingCount}) with AI`}</span>
-                </button>
-                {pendingCount > 10 && (
+                {pendingCount > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={isBatchScoring}
+                      onClick={() => runEvaluate({ mode: 'scanned', limit: pendingCount })}
+                      title={`Score all ${pendingCount} remaining openings with AI`}
+                    >
+                      {isBatchScoring ? <Loader2 size={14} className="spin-animation" /> : <Sparkles size={14} />}
+                      <span>{isBatchScoring ? 'Scoring...' : `Score All (${pendingCount}) with AI`}</span>
+                    </button>
+                    {pendingCount > 10 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={isBatchScoring}
+                        onClick={() => runEvaluate({ mode: 'scanned', limit: 10 })}
+                        title="Score next 10 jobs in batch"
+                      >
+                        <span>Score Next 10 (Batch)</span>
+                      </button>
+                    )}
+                  </>
+                )}
+                {failedCount > 0 && (
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
                     disabled={isBatchScoring}
-                    onClick={() => runEvaluate({ mode: 'scanned', limit: 10 })}
-                    title="Score next 10 jobs in batch"
+                    onClick={() => runEvaluate({ mode: 'scanned', limit: failedCount, retry_errors: true })}
+                    title="Retry AI evaluation for jobs that previously failed"
                   >
-                    <span>Score Next 10 (Batch)</span>
+                    <RefreshCw size={14} />
+                    <span>Retry Failed ({failedCount})</span>
                   </button>
                 )}
               </div>
@@ -552,7 +647,7 @@ export default function DiscoverView() {
                     setFilterText(e.target.value);
                     setPage(1);
                   }}
-                  style={{ minHeight: 38, paddingInlineStart: 34, width: 230 }}
+                  style={{ minHeight: 38, paddingInlineStart: 34, width: 'min(230px, 100%)' }}
                 />
               </div>
             </search>
@@ -576,11 +671,13 @@ export default function DiscoverView() {
                 <tbody>
                   {visibleScans.map((job, idx) => {
                     const evalInfo = getJobEvaluation(job);
+                    const isThisRowScoring = isBatchScoring || (evaluatingTargetKey && evaluatingTargetKey === job.url);
+                    const cleanLocation = String(job.location || 'Remote').replace(/\s+/g, ' ').trim();
                     return (
                       <tr key={job.url || `${job.company}-${job.role}-${idx}`}>
                         <td><strong>{job.company || 'Company'}</strong></td>
                         <td>{job.role || job.title || 'Software Role'}</td>
-                        <td style={{ color: 'var(--text-soft)' }}>{job.location || 'Remote'}</td>
+                        <td style={{ color: 'var(--text-soft)' }}>{cleanLocation}</td>
                         <td>
                           <span className="pill" style={{ cursor: 'default', textTransform: 'capitalize' }}>
                             {job.source || 'web'}
@@ -616,12 +713,51 @@ export default function DiscoverView() {
                                 <div style={{ fontSize: '0.74rem', color: 'var(--text-soft)', whiteSpace: 'nowrap' }}>
                                   {getGradeLabel(evalInfo.grade)}
                                 </div>
+                                {(evalInfo.evaluated_by || evalInfo.needs_gemini_recheck) && (
+                                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 3 }}>
+                                    {evalInfo.evaluated_by && (
+                                      <span className="pill" style={{ cursor: 'default', fontSize: '0.68rem', padding: '1px 6px' }}>
+                                        {evalInfo.evaluated_by}
+                                      </span>
+                                    )}
+                                    {evalInfo.needs_gemini_recheck && (
+                                      <span className="pill pill-warning" style={{ cursor: 'default', fontSize: '0.68rem', padding: '1px 6px' }}>
+                                        Needs Gemini Recheck
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             </div>
-                          ) : isBatchScoring ? (
+                          ) : isThisRowScoring ? (
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent)', fontSize: '0.8rem', fontWeight: 600 }}>
                               <Loader2 size={13} className="spin-animation" />
                               <span>Scoring...</span>
+                            </div>
+                          ) : evalInfo.isFailed ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                              <span
+                                className="pill pill-danger"
+                                title={evalInfo.lastError || 'Evaluation failed'}
+                                style={{ cursor: 'default', fontSize: '0.74rem', alignSelf: 'flex-start' }}
+                              >
+                                <AlertTriangle size={12} /> Failed
+                              </span>
+                              {evalInfo.lastError && (
+                                <span
+                                  title={evalInfo.lastError}
+                                  style={{
+                                    fontSize: '0.72rem',
+                                    color: 'var(--danger)',
+                                    maxWidth: 220,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap'
+                                  }}
+                                >
+                                  {evalInfo.lastError}
+                                </span>
+                              )}
                             </div>
                           ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -664,15 +800,19 @@ export default function DiscoverView() {
                               <button
                                 type="button"
                                 className="btn btn-soft btn-sm"
-                                disabled={!hasCv || !hasKey || isBatchScoring}
+                                disabled={!hasCv || !canEvaluate || isBatchScoring || Boolean(evaluatingTargetKey)}
                                 onClick={async () => {
-                                  await runEvaluate({ mode: 'single', scanItem: job });
-                                  setCurrentView('check');
+                                  try {
+                                    const res = await runEvaluate({ mode: 'single', scanItem: job });
+                                    if (res?.result) {
+                                      openJobDetail(res.result);
+                                    }
+                                  } catch {}
                                 }}
-                                title={!hasCv || !hasKey ? 'Upload resume & add API key to evaluate' : 'Evaluate with AI'}
+                                title={!hasCv || !canEvaluate ? 'Upload resume & add API key to evaluate' : 'Evaluate with AI'}
                               >
-                                <Sparkles size={13} />
-                                <span>Check Fit</span>
+                                {evaluatingTargetKey === job.url ? <Loader2 size={13} className="spin-animation" /> : <Sparkles size={13} />}
+                                <span>{evaluatingTargetKey === job.url ? 'Checking...' : 'Check Fit'}</span>
                               </button>
                             )}
                             {isSafeUrl(job.url) && (

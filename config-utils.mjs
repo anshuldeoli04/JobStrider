@@ -30,6 +30,7 @@ export {
   syncSleep,
   sleep,
   sanitizeFileStem,
+  safeOutputStem,
   loadJsonFile,
   withFileLock,
   withFileLockSync,
@@ -54,7 +55,11 @@ export {
   getGeminiUsageDay,
   getGeminiUsageStats,
   getGeminiUsageCount,
+  getGroqUsageStats,
+  getProviderUsageSummary,
   trackGeminiCall,
+  trackGroqCall,
+  recordGeminiSaved,
   backupIfNeeded,
 } from "./src/services/usageTracker.mjs";
 

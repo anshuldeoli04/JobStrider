@@ -105,10 +105,23 @@ export function parseGeminiErrorDetails(error) {
   };
 }
 
+const GEMINI_ERROR_PRIORITY = {
+  auth: 5,
+  quota_day: 4,
+  rate_minute: 3,
+  server: 2,
+  truncated: 2,
+  other: 1,
+};
+
 export function normalizeGeminiError(error) {
   const message = String(error?.message || "");
   const status = Number(error?.status || 0);
   error.provider = "gemini";
+
+  if (error?.kind === "truncated") {
+    return error;
+  }
 
   const { quotaId, retryDelayMs, reason } = parseGeminiErrorDetails(error);
 
@@ -213,7 +226,6 @@ export async function callGemini(messages, options = {}) {
     try {
       const contents = messagesToContents(nonSystemMessages);
       const response = await model.generateContent({ contents });
-      trackGeminiCall(null, { success: true });
 
       const candidate = response.response.candidates?.[0];
       const finishReason = candidate?.finishReason;
@@ -227,6 +239,7 @@ export async function callGemini(messages, options = {}) {
       }
 
       const resultText = response.response.text();
+      trackGeminiCall(null, { success: true });
       const resultObj = {
         text: resultText,
         provider: "gemini",
@@ -242,8 +255,13 @@ export async function callGemini(messages, options = {}) {
       };
       return resultObj;
     } catch (error) {
-      lastError = error;
       const normalized = normalizeGeminiError(error);
+      if (
+        !lastError ||
+        (GEMINI_ERROR_PRIORITY[normalized.kind] || 0) > (GEMINI_ERROR_PRIORITY[lastError.kind] || 0)
+      ) {
+        lastError = normalized;
+      }
       const isRetryableModelError =
         normalized.status === 429 ||
         normalized.status === 404 ||

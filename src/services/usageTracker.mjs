@@ -80,22 +80,60 @@ export function getGeminiUsageCount(dayOverride = null, { countType = "success" 
   return stats.success;
 }
 
+export function getGroqUsageStats(dayOverride = null) {
+  const day = dayOverride || getGeminiUsageDay();
+  const usage = readGeminiUsage();
+  const entry = usage[day];
+
+  if (!entry || typeof entry === "number") {
+    return { day, total: 0, success: 0, failed: 0, gemini_saved: 0 };
+  }
+  return {
+    day,
+    total: Number(entry.groq_total) || 0,
+    success: Number(entry.groq_success) || 0,
+    failed: Number(entry.groq_failed) || 0,
+    gemini_saved: Number(entry.gemini_saved) || 0,
+  };
+}
+
+export function getProviderUsageSummary(dayOverride = null) {
+  const gemini = getGeminiUsageStats(dayOverride);
+  const groq = getGroqUsageStats(dayOverride);
+  return {
+    day: gemini.day,
+    today: gemini.success,
+    limit_estimate: Number(process.env.GEMINI_DAILY_REQUEST_LIMIT || 250) || 250,
+    gemini,
+    groq,
+    groq_today: groq.success,
+    gemini_saved: groq.gemini_saved,
+  };
+}
+
+function normalizeDayUsageRecord(current) {
+  if (typeof current === "number") {
+    return { total: current, success: current, failed: 0, groq_total: 0, groq_success: 0, groq_failed: 0, gemini_saved: 0 };
+  }
+  if (current && typeof current === "object") {
+    return {
+      total: Number(current.total) || 0,
+      success: Number(current.success) || 0,
+      failed: Number(current.failed) || 0,
+      groq_total: Number(current.groq_total) || 0,
+      groq_success: Number(current.groq_success) || 0,
+      groq_failed: Number(current.groq_failed) || 0,
+      gemini_saved: Number(current.gemini_saved) || 0,
+    };
+  }
+  return { total: 0, success: 0, failed: 0, groq_total: 0, groq_success: 0, groq_failed: 0, gemini_saved: 0 };
+}
+
 export function trackGeminiCall(dayOverride = null, { success = true } = {}) {
   const day = dayOverride || getGeminiUsageDay();
   return withFileLockSync(USAGE_FILE, () => {
     const usage = readGeminiUsage();
-    const current = usage[day];
-    let record = { total: 0, success: 0, failed: 0 };
-
-    if (typeof current === "number") {
-      record = { total: current, success: current, failed: 0 };
-    } else if (current && typeof current === "object") {
-      record = {
-        total: Number(current.total) || 0,
-        success: Number(current.success) || 0,
-        failed: Number(current.failed) || 0,
-      };
-    }
+    const record = normalizeDayUsageRecord(usage[day]);
 
     record.total += 1;
     if (success) {
@@ -104,6 +142,40 @@ export function trackGeminiCall(dayOverride = null, { success = true } = {}) {
       record.failed += 1;
     }
 
+    usage[day] = record;
+    writeJsonFileAtomic(USAGE_FILE, usage, { lock: false });
+    return usage;
+  });
+}
+
+export function trackGroqCall(dayOverride = null, { success = true, savedGemini = false } = {}) {
+  const day = dayOverride || getGeminiUsageDay();
+  return withFileLockSync(USAGE_FILE, () => {
+    const usage = readGeminiUsage();
+    const record = normalizeDayUsageRecord(usage[day]);
+
+    record.groq_total += 1;
+    if (success) {
+      record.groq_success += 1;
+    } else {
+      record.groq_failed += 1;
+    }
+    if (savedGemini) {
+      record.gemini_saved += 1;
+    }
+
+    usage[day] = record;
+    writeJsonFileAtomic(USAGE_FILE, usage, { lock: false });
+    return usage;
+  });
+}
+
+export function recordGeminiSaved(dayOverride = null) {
+  const day = dayOverride || getGeminiUsageDay();
+  return withFileLockSync(USAGE_FILE, () => {
+    const usage = readGeminiUsage();
+    const record = normalizeDayUsageRecord(usage[day]);
+    record.gemini_saved += 1;
     usage[day] = record;
     writeJsonFileAtomic(USAGE_FILE, usage, { lock: false });
     return usage;

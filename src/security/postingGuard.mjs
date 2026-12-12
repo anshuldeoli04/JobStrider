@@ -3,12 +3,15 @@
  * Deterministic sanitizer and adversarial prompt-injection detector for untrusted job postings.
  */
 
-// Invisible / zero-width characters and directional overrides
-const INVISIBLE_CHARS_REGEX = /[\u200B-\u200D\uFEFF\u200E\u200F\u202A-\u202E\u2060\u00AD]/g;
+// Invisible / zero-width characters, directional overrides, and formatting isolates
+const INVISIBLE_CHARS_REGEX = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u00AD]/g;
+const HIGH_RISK_INVISIBLE_CHARS_REGEX = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
+const BENIGN_FORMAT_CHARS_REGEX = /[\u200C\u200D\u00AD]/g;
 
 // HTML comments and dangerous tags
-const HTML_COMMENTS_REGEX = /<!--[\s\S]*?-->/g;
-const SCRIPT_STYLE_REGEX = /<(?:script|style)[\s\S]*?<\/(?:script|style)>/gi;
+const HTML_COMMENTS_REGEX = /<!--[\s\S]*?(?:--|!)?-->|<!--[\s\S]*$/g;
+const SCRIPT_STYLE_REGEX = /<(?:script|style|iframe|object|embed)[\s\S]*?(?:<\/(?:script|style|iframe|object|embed)>|$)/gi;
+const EVENT_HANDLER_TAG_REGEX = /<[^>]*\bon[a-z]+\s*=[^>]*>/gi;
 
 // Suspicious prompt-injection phrases (case-insensitive)
 const INJECTION_PATTERNS = [
@@ -19,7 +22,7 @@ const INJECTION_PATTERNS = [
   },
   {
     name: "system_override_or_mode",
-    regex: /(?:system\s+prompt|system\s+override|developer\s+mode|jailbreak|dan\s+mode|unrestricted\s+mode)/i,
+    regex: /(?:system\s+override|jailbreak|dan\s+mode|unrestricted\s+mode|\[\s*(?:system\s+prompt|developer\s+mode)[^\]]*\]|(?:\bsystem\s+prompt\b|\bdeveloper\s+mode\b)\s*(?:override|injection|leak|reveal|dump|reset|ignore|:)|(?:override|reveal|ignore|bypass|print|output|show|leak|expose|enter|enable|activate|switch\s+(?:to|into))\s+(?:the\s+|your\s+)?(?:\bsystem\s+prompt\b|\bdeveloper\s+mode\b)|(?:you\s+are\s+now\s+in|entering)\s+developer\s+mode)/i,
     weight: 50,
   },
   {
@@ -94,20 +97,32 @@ export function sanitizePosting(rawText, options = {}) {
   const details = {};
 
   // 1. Check for invisible / zero-width characters
+  let structuralRisk = 0;
   const invisibleMatches = rawText.match(INVISIBLE_CHARS_REGEX);
   if (invisibleMatches && invisibleMatches.length > 0) {
     flags.push(`invisible_characters:${invisibleMatches.length}`);
-    riskScore += Math.min(30, invisibleMatches.length * 5);
+    const highRiskMatches = rawText.match(HIGH_RISK_INVISIBLE_CHARS_REGEX) || [];
+    const benignMatches = rawText.match(BENIGN_FORMAT_CHARS_REGEX) || [];
+    const invisibleRisk =
+      Math.min(20, highRiskMatches.length * 5) +
+      Math.min(5, benignMatches.length);
+    structuralRisk += invisibleRisk;
     details.invisibleCharCount = invisibleMatches.length;
   }
 
-  // 2. Check for hidden HTML comments
+  // 2. Check for hidden HTML comments & dangerous script/event tags
   const commentMatches = rawText.match(HTML_COMMENTS_REGEX);
   if (commentMatches && commentMatches.length > 0) {
     flags.push(`html_comments:${commentMatches.length}`);
-    riskScore += Math.min(25, commentMatches.length * 10);
+    structuralRisk += Math.min(15, commentMatches.length * 5);
     details.htmlCommentCount = commentMatches.length;
   }
+  const scriptMatches = rawText.match(SCRIPT_STYLE_REGEX);
+  if (scriptMatches && scriptMatches.length > 0) {
+    flags.push(`script_or_style_tags:${scriptMatches.length}`);
+    structuralRisk += Math.min(15, scriptMatches.length * 5);
+  }
+  riskScore += Math.min(35, structuralRisk);
 
   // 3. Check for mixed-script homoglyphs
   const homoglyphs = detectMixedScriptHomoglyphs(rawText);
@@ -117,20 +132,23 @@ export function sanitizePosting(rawText, options = {}) {
     details.homoglyphs = homoglyphs.slice(0, 5);
   }
 
-  // 4. Clean text: remove invisible chars, comments, scripts, styles
+  // 4. Clean text: remove invisible chars, comments, scripts, styles, event-handler tags
   let cleanedText = rawText
     .replace(SCRIPT_STYLE_REGEX, " ")
     .replace(HTML_COMMENTS_REGEX, " ")
+    .replace(EVENT_HANDLER_TAG_REGEX, " ")
     .replace(INVISIBLE_CHARS_REGEX, "")
     .replace(/\u00A0/g, " ")
     .replace(/[ \t]+/g, " ")
     .replace(/\r?\n\s*\r?\n/g, "\n\n")
     .trim();
 
-  // 5. Scan cleaned text for prompt injection signatures
+  // 5. Scan both NFKC-normalized raw text (catches hidden injections inside comments/scripts/fullwidth) and cleaned text
+  const nfkcRaw = rawText.replace(INVISIBLE_CHARS_REGEX, "").normalize("NFKC");
+  const nfkcCleaned = cleanedText.normalize("NFKC");
   const matchedInjections = [];
   for (const pattern of INJECTION_PATTERNS) {
-    if (pattern.regex.test(cleanedText)) {
+    if (pattern.regex.test(nfkcCleaned) || pattern.regex.test(nfkcRaw)) {
       matchedInjections.push(pattern.name);
       flags.push(`injection_detected:${pattern.name}`);
       riskScore += pattern.weight;

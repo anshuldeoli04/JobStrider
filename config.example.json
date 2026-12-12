@@ -1,6 +1,8 @@
 {
   "gemini_model": "gemini-2.5-flash",
-  "groq_model": "llama-3.3-70b-versatile",
+  "groq_model": "openai/gpt-oss-120b",
+  "groq_prescreen_enabled": true,
+  "allow_groq_scoring_fallback": false,
   "name": "Candidate Name",
   "target_roles": [
     "Software Engineer",

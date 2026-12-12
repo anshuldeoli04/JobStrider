@@ -1,4 +1,4 @@
-import { Download, Eye, FileText, Loader2, RefreshCw, Sparkles, Upload } from 'lucide-react';
+import { AlertCircle, Download, Eye, FileText, Loader2, RefreshCw, Sparkles, Upload } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 
 export default function ResumesView() {
@@ -14,6 +14,7 @@ export default function ResumesView() {
   const tailoredApps = applications.filter((a) => a.resume_pdf || a.resume_html);
   const untailoredGoodApps = applications
     .filter((a) => !a.resume_pdf && !a.resume_html && ['A', 'B'].includes(String(a.grade || '').toUpperCase()))
+    .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0))
     .slice(0, 6);
 
   return (
@@ -93,14 +94,74 @@ export default function ResumesView() {
                         </strong>
                         <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
                           {Number(app.score || 0).toFixed(1)}/10 Match
+                          {app.ats_score != null ? ` • ${app.ats_score}% ATS` : ''}
                         </span>
                       </div>
                     </div>
                     <div style={{ fontSize: '0.92rem', fontWeight: 600 }}>{app.role}</div>
+
+                    {app.ats_report && (
+                      <div
+                        style={{
+                          marginTop: 10,
+                          padding: '10px 12px',
+                          borderRadius: 10,
+                          background: 'var(--surface)',
+                          border: '1px solid var(--border)',
+                          fontSize: '0.78rem',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <strong>ATS Audit</strong>
+                          {app.ats_report.pageCount != null && (
+                            <span className="pill" style={{ cursor: 'default', fontSize: '0.72rem', padding: '2px 8px' }}>
+                              {app.ats_report.pageCount} {app.ats_report.pageCount === 1 ? 'page' : 'pages'}
+                            </span>
+                          )}
+                        </div>
+                        {Array.isArray(app.ats_report.missingKeywords) && app.ats_report.missingKeywords.length > 0 && (
+                          <div style={{ color: 'var(--warning)' }}>
+                            <strong>Missing keywords:</strong> {app.ats_report.missingKeywords.slice(0, 6).join(', ')}
+                          </div>
+                        )}
+                        {Array.isArray(app.ats_report.recommendations) && app.ats_report.recommendations.length > 0 && (
+                          <ul style={{ margin: 0, paddingInlineStart: 16, color: 'var(--text-soft)' }}>
+                            {app.ats_report.recommendations.slice(0, 3).map((rec, idx) => (
+                              <li key={idx}>{rec}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+
+                    {!app.resume_pdf && (
+                      <div
+                        role="status"
+                        style={{
+                          marginTop: 10,
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          background: 'var(--warning-bg)',
+                          border: '1px solid var(--warning-border)',
+                          color: 'var(--warning)',
+                          fontSize: '0.78rem',
+                          fontWeight: 600,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6
+                        }}
+                      >
+                        <AlertCircle size={14} style={{ flexShrink: 0 }} />
+                        <span>PDF export failed — HTML preview is available, or click Rebuild to retry.</span>
+                      </div>
+                    )}
                   </div>
 
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 10, borderTop: '1px solid var(--border)' }}>
-                    {app.resume_html ? (
+                    {(app.resume_pdf || app.resume_html) ? (
                       <button
                         type="button"
                         className="btn btn-soft btn-sm"
@@ -108,7 +169,8 @@ export default function ResumesView() {
                           openResumePreview({
                             title: `${app.company} — ${app.role} Resume`,
                             htmlUrl: app.resume_html,
-                            pdfUrl: app.resume_pdf
+                            pdfUrl: app.resume_pdf,
+                            atsReport: app.ats_report
                           })
                         }
                       >

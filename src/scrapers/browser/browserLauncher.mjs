@@ -14,34 +14,18 @@ export function shouldDisableBrowserSandbox() {
   );
 }
 
-export async function createStealthBrowser() {
-  const ua = new UserAgent({ deviceCategory: "desktop" });
+export async function createStealthBrowser({ headless = true } = {}) {
   const sandboxArgs = shouldDisableBrowserSandbox()
     ? ["--no-sandbox", "--disable-setuid-sandbox"]
     : [];
   const browser = await chromium.launch({
-    headless: true,
+    headless,
     args: [
       ...sandboxArgs,
       "--disable-blink-features=AutomationControlled",
     ],
   });
-  const context = await browser.newContext({
-    userAgent: ua.toString(),
-    viewport: { width: 1366, height: 768 },
-    locale: "en-IN",
-    timezoneId: "Asia/Kolkata",
-    extraHTTPHeaders: {
-      "Accept-Language": "en-IN,en;q=0.9,hi;q=0.8",
-      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-    },
-  });
-  await context.addInitScript(() => {
-    Object.defineProperty(navigator, "webdriver", { get: () => undefined });
-    Object.defineProperty(navigator, "plugins", { get: () => [1, 2, 3] });
-    window.chrome = { runtime: {} };
-  });
-  return { browser, context };
+  return { browser };
 }
 
 export async function createStealthBrowserFromExisting(browser) {

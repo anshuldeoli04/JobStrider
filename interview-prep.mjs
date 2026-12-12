@@ -13,29 +13,36 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  REPORTS_DIR,
   loadConfig,
   loadCVWithCache,
   loadApplications,
   upsertApplication,
   safeOutputStem,
-  getDataFilePath,
 } from "./config-utils.mjs";
 import {
   generateInterviewPrep,
   renderInterviewPrepMarkdown,
 } from "./src/services/interviewPrepService.mjs";
+import { hasGroqConfigured } from "./llm/llmClient.mjs";
 import { logger } from "./logger.mjs";
 
 async function main() {
-  console.clear();
-  console.log("============================================================");
-  console.log("          JobStrider Interview Preparation Copilot");
-  console.log("   Tailored STAR Stories, Technical Prep & Gap Bridges");
-  console.log("============================================================\n");
-
   const args = process.argv.slice(2);
-  const jobIdArg = args.find((a) => a.startsWith("--job-id="))?.split("=")[1];
+  const nonInteractive = args.includes("--non-interactive");
+  const jsonOutput = args.includes("--json");
+  const jobIdArg = args.find((a) => a.startsWith("--job-id="))?.slice("--job-id=".length);
   const isLatest = args.includes("--latest");
+
+  if (!nonInteractive) {
+    console.clear();
+  }
+  if (!jsonOutput) {
+    console.log("============================================================");
+    console.log("          JobStrider Interview Preparation Copilot");
+    console.log("   Tailored STAR Stories, Technical Prep & Gap Bridges");
+    console.log("============================================================\n");
+  }
 
   const config = loadConfig();
   const cvText = loadCVWithCache();
@@ -48,7 +55,7 @@ async function main() {
 
   let targetJob = null;
   if (jobIdArg) {
-    targetJob = applications.find((a) => a.id === jobIdArg);
+    targetJob = applications.find((a) => String(a.id) === String(jobIdArg));
     if (!targetJob) {
       console.error(`[ERROR] Job with ID "${jobIdArg}" not found in applications.`);
       process.exit(1);
@@ -61,29 +68,38 @@ async function main() {
     targetJob = gradeAorB.length > 0 ? gradeAorB[gradeAorB.length - 1] : applications[applications.length - 1];
   }
 
-  console.log(`🎯 Target Job: ${targetJob.company} — ${targetJob.role}`);
-  console.log(`📍 Location: ${targetJob.location || "India"}`);
-  console.log(`📊 Grade: ${targetJob.grade || "N/A"} (Fit Score: ${targetJob.score || "N/A"})\n`);
-  console.log("Generating grounded interview prep dossier via Gemini... (10-20 seconds)\n");
+  if (!jsonOutput) {
+    const providerLabel = hasGroqConfigured({ config }) ? "Groq" : "Gemini";
+    console.log(`🎯 Target Job: ${targetJob.company} — ${targetJob.role}`);
+    console.log(`📍 Location: ${targetJob.location || "India"}`);
+    console.log(`📊 Grade: ${targetJob.grade || "N/A"} (Fit Score: ${targetJob.score || "N/A"})\n`);
+    console.log(`Generating grounded interview prep dossier via ${providerLabel}... (10-20 seconds)\n`);
+  }
 
   try {
     const prepData = await generateInterviewPrep(targetJob, cvText, { config });
     const markdown = renderInterviewPrepMarkdown(prepData, targetJob, config.name || "Candidate");
 
-    const reportsDir = path.resolve(process.cwd(), "reports/interview-prep");
+    const reportsDir = path.join(REPORTS_DIR, "interview-prep");
     if (!fs.existsSync(reportsDir)) {
       fs.mkdirSync(reportsDir, { recursive: true });
     }
 
-    const safeStem = safeOutputStem(`${targetJob.company}_${targetJob.role}_prep`, "prep");
+    const safeStem = safeOutputStem(`${targetJob.company || "job"}_${targetJob.role || "prep"}_prep`, "prep", 80);
     const filePath = path.join(reportsDir, `${safeStem}.md`);
     fs.writeFileSync(filePath, markdown, "utf8");
 
     // Update application in tracker
     upsertApplication({
       ...targetJob,
-      interview_prep_file: path.relative(process.cwd(), filePath).replace(/\\/g, "/"),
+      interview_prep: prepData,
+      interview_prep_file: filePath,
     });
+
+    if (jsonOutput) {
+      console.log(`INTERVIEW_PREP_JSON:${JSON.stringify({ prepData, markdown, filePath })}`);
+      return;
+    }
 
     console.log(`[OK] Interview Prep Dossier Saved: ${filePath}\n`);
     console.log("-".repeat(60));

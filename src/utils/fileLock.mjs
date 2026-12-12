@@ -10,12 +10,18 @@ export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export function sanitizeFileStem(value, fallback = "report") {
+export function sanitizeFileStem(value, fallback = "report", maxLength = 80) {
   const normalized = String(value || "")
     .trim()
     .replace(/[^a-zA-Z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+    .replace(/^-+|-+$/g, "")
+    .slice(0, maxLength)
+    .replace(/-+$/g, "");
   return normalized || fallback;
+}
+
+export function safeOutputStem(value, fallback = "report", maxLength = 80) {
+  return sanitizeFileStem(value, fallback, maxLength);
 }
 
 export function loadJsonFile(filePath, { fallback = null, warnMessage } = {}) {
@@ -32,6 +38,7 @@ export function loadJsonFile(filePath, { fallback = null, warnMessage } = {}) {
 
 export async function withFileLock(filePath, callback, { timeoutMs = 10000, retryMs = 50, staleLockMs = 30000 } = {}) {
   const lockPath = `${filePath}.lock`;
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   const startTime = Date.now();
 
   while (Date.now() - startTime < timeoutMs) {
@@ -64,6 +71,7 @@ export async function withFileLock(filePath, callback, { timeoutMs = 10000, retr
 
 export function withFileLockSync(filePath, callback, { timeoutMs = 10000, retryMs = 50, staleLockMs = 30000 } = {}) {
   const lockPath = `${filePath}.lock`;
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   const startTime = Date.now();
 
   while (Date.now() - startTime < timeoutMs) {
@@ -100,18 +108,25 @@ function writeJsonFileAtomicUnlocked(filePath, value) {
   fs.writeFileSync(tempFile, `${serialized}\n`, "utf8");
   try {
     fs.renameSync(tempFile, filePath);
-  } catch {
+  } catch (err) {
     let renamed = false;
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 12; i++) {
       try {
-        syncSleep(20);
+        syncSleep(25);
         fs.renameSync(tempFile, filePath);
         renamed = true;
         break;
       } catch {}
     }
     if (!renamed) {
-      fs.copyFileSync(tempFile, filePath);
+      try {
+        fs.copyFileSync(tempFile, filePath);
+      } finally {
+        try { fs.unlinkSync(tempFile); } catch {}
+      }
+    }
+  } finally {
+    if (fs.existsSync(tempFile)) {
       try { fs.unlinkSync(tempFile); } catch {}
     }
   }

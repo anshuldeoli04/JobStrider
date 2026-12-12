@@ -60,10 +60,11 @@ export async function extractPdfTextAndMetadata(pdfInput) {
  */
 const COMMON_TECH_TERMS = [
   "javascript", "typescript", "python", "java", "c++", "c#", "golang", "rust", "php", "ruby", "sql",
-  "react", "angular", "vue", "next.js", "node.js", "express", "fastapi", "django", "flask", "spring",
+  "react", "reactjs", "angular", "vue", "next.js", "nextjs", "node.js", "nodejs", "express", "fastapi", "django", "flask", "spring",
   "postgresql", "mysql", "mongodb", "redis", "elasticsearch", "sqlite",
   "docker", "kubernetes", "aws", "gcp", "azure", "ci/cd", "git", "linux", "rest", "graphql", "microservices",
-  "tailwind", "html", "css", "kafka", "rabbitmq"
+  "tailwind", "tailwindcss", "html", "html5", "css", "css3", "kafka", "rabbitmq", "pytorch", "tensorflow",
+  "pandas", "numpy", "scikit-learn", "tableau", "power bi", "airflow", "spark"
 ];
 
 /**
@@ -121,7 +122,7 @@ export async function verifyPdfAts(pdfInput, options = {}) {
   // 1. Contact Info Verification (Max 25 pts)
   let contactsScore = 0;
   const emailMatch = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
-  const phoneMatch = text.match(/(?:\+91[-\s]?)?[6-9]\d{9}|\+?\d{1,3}[-.\s]?\(?\d{2,4}\)?[-.\s]?\d{3,4}[-.\s]?\d{3,4}/);
+  const phoneMatch = text.match(/(?:\+91[-\s]?)?[6-9]\d{9}\b|\+\d{1,3}[-.\s]?\(?\d{2,4}\)?[-.\s]?\d{3,4}[-.\s]?\d{4}\b|\(\d{3}\)[-.\s]?\d{3}[-.\s]?\d{4}\b/);
   const hasLinkedIn = /linkedin\.com\/in\/|linkedin/i.test(text);
   const hasGitHub = /github\.com\/|github/i.test(text);
 
@@ -152,13 +153,14 @@ export async function verifyPdfAts(pdfInput, options = {}) {
   };
 
   // 2. Section Headings Verification (Max 25 pts)
+  // Check that standard headings appear as distinct headings / lines rather than random occurrences
   let sectionsScore = 0;
   const expectedSections = [
-    { name: "Summary", regex: /\b(summary|profile|about)\b/i, pts: 5 },
-    { name: "Skills", regex: /\b(skills|technical skills|technologies)\b/i, pts: 8 },
-    { name: "Projects", regex: /\b(projects|technical projects)\b/i, pts: 6 },
-    { name: "Experience", regex: /\b(experience|work experience|employment|internships)\b/i, pts: 3 },
-    { name: "Education", regex: /\b(education|academic background)\b/i, pts: 3 },
+    { name: "Summary", regex: /(?:^|\n|\r)\s*(?:##?\s*)?(summary|professional summary|profile|about)\b/i, pts: 5 },
+    { name: "Skills", regex: /(?:^|\n|\r)\s*(?:##?\s*)?(skills|technical skills|technologies|core competencies)\b/i, pts: 8 },
+    { name: "Projects", regex: /(?:^|\n|\r)\s*(?:##?\s*)?(projects|technical projects|key projects)\b/i, pts: 6 },
+    { name: "Experience", regex: /(?:^|\n|\r)\s*(?:##?\s*)?(experience|work experience|employment|internships)\b/i, pts: 3 },
+    { name: "Education", regex: /(?:^|\n|\r)\s*(?:##?\s*)?(education|academic background)\b/i, pts: 3 },
   ];
 
   const missingSections = [];
@@ -222,7 +224,9 @@ export async function verifyPdfAts(pdfInput, options = {}) {
 
   // 5. Page Budget Analysis
   const isSinglePage = numPages === 1;
-  const pages = text.split("\f");
+  const pages = text.includes("\f")
+    ? text.split("\f")
+    : text.split(/\n?\s*--\s*\d+\s+of\s+\d+\s*--\s*\n?/);
   if (numPages === 2) {
     const page2Text = (pages[1] || "").trim();
     if (page2Text.length > 0 && page2Text.length < 300) {

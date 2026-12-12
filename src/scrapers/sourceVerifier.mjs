@@ -12,7 +12,10 @@ async function safeFetchJson(url, maxRedirects = 5) {
     if (!safe.safe && !safe.valid) {
       throw new Error(`SSRF blocked: ${safe.reason}`);
     }
-    const res = await fetch(currentUrl, { redirect: "manual" });
+    const res = await fetch(currentUrl, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(15000),
+    });
     if ([301, 302, 303, 307, 308].includes(res.status)) {
       const loc = res.headers.get("location");
       if (!loc) throw new Error("Redirect with missing Location header");

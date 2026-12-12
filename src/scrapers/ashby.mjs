@@ -4,6 +4,7 @@ import { isLocationFit } from "../services/locationService.mjs";
 import {
   getCompanySlugs,
   companyFailureReason,
+  decodeHtml,
   pushIfExperienceFit,
   stripHtml,
 } from "../services/jobFilterService.mjs";
@@ -17,7 +18,7 @@ export class AshbyScraper extends BaseScraper {
 
   async scan(companies, keywords, config, experienceProfile) {
     const results = [];
-    const ashbyCompanies = companies.filter((c) => c.type === "ashby");
+    const ashbyCompanies = companies.filter((c) => c.type === "ashby" && !c.disabled);
     const stats = {
       total: ashbyCompanies.length,
       success: 0,
@@ -31,6 +32,7 @@ export class AshbyScraper extends BaseScraper {
     logger.info(`\nAshby API - ${ashbyCompanies.length} companies`);
 
     for (const company of ashbyCompanies) {
+      if (company.disabled) continue;
       try {
         logger.info(`   ${company.name}...`);
         let data = null;
@@ -64,17 +66,23 @@ export class AshbyScraper extends BaseScraper {
           if (jobUrl && !isJobUrlValid(jobUrl)) return false;
 
           const titleLower = title.toLowerCase();
-          const kwMatch =
-            keywords.some((kw) => titleLower.includes(kw.toLowerCase())) ||
-            passesAutoQuickFilter({ role: title }, config);
+          const kwMatch = config?.custom_keywords
+            ? keywords.some((kw) => titleLower.includes(kw.toLowerCase()))
+            : (keywords.some((kw) => titleLower.includes(kw.toLowerCase())) ||
+               passesAutoQuickFilter({ role: title }, config));
 
           const locName = job.location || (job.isRemote ? "Remote" : "");
           const locMatch = isLocationFit(locName, config);
           return kwMatch && locMatch;
         });
 
+        const beforeCount = results.length;
         matched.forEach((job) => {
-          const cleanContent = (job.descriptionPlain || stripHtml(job.descriptionHtml) || "").trim();
+          const cleanContent = (
+            job.descriptionPlain
+              ? decodeHtml(job.descriptionPlain)
+              : stripHtml(job.descriptionHtml || "")
+          ).trim();
           pushIfExperienceFit(results, {
             source: "ashby",
             company: company.name,
@@ -82,15 +90,16 @@ export class AshbyScraper extends BaseScraper {
             location: job.location || (job.isRemote ? "Remote" : null),
             url: job.applyUrl || job.jobUrl || null,
             posted: job.publishedAt ? new Date(job.publishedAt).toISOString() : null,
-            content: cleanContent || JSON.stringify(job),
+            content: cleanContent || stripHtml(JSON.stringify(job)),
             scanned_at: new Date().toISOString(),
             status: "new",
           }, experienceProfile, config);
         });
-        stats.matched += matched.length;
+        const addedCount = results.length - beforeCount;
+        stats.matched += addedCount;
 
         logger.info(
-          `   ${matched.length} matching jobs${usedSlug !== company.slug ? ` via ${usedSlug}` : ""} (${jobs.length} total)`
+          `   ${addedCount} matching jobs${usedSlug !== company.slug ? ` via ${usedSlug}` : ""} (${jobs.length} total)`
         );
       } catch (e) {
         this.recordFailure(stats, e);

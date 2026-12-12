@@ -1,6 +1,11 @@
 import { BaseScraper } from "../base.mjs";
 import { pushIfExperienceFit } from "../../services/jobFilterService.mjs";
-import { HEALTH } from "../../../health.mjs";
+import {
+  HEALTH,
+  FAILING,
+  classifyBrowserPage,
+  aggregateHealthStates,
+} from "../../../health.mjs";
 import { createStealthBrowserFromExisting } from "./browserLauncher.mjs";
 import logger from "../../../logger.mjs";
 
@@ -12,6 +17,7 @@ export class InternshalaScraper extends BaseScraper {
   async scan(browser, keywords, experienceProfile, config) {
     const results = [];
     let totalRaw = 0;
+    const queryHealthStates = [];
     logger.info(`\nInternshala (stealth scraping)...`);
     let context;
     try {
@@ -22,12 +28,21 @@ export class InternshalaScraper extends BaseScraper {
 
       for (const kw of keywords) {
         try {
-          const searchSlug = `${kw.replace(/\s+/g, "-").toLowerCase()}-jobs`;
+          const sanitizedKw = kw
+            .replace(/[\/\\]+/g, "-")
+            .replace(/\s+/g, "-")
+            .replace(/-+/g, "-")
+            .replace(/^-|-$/g, "")
+            .toLowerCase();
+          const searchSlug = `${sanitizedKw}-jobs`;
           const url = `https://internshala.com/jobs/${searchSlug}/`;
           logger.info(`   Searching "${kw}"...`);
 
-          await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+          const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
           await this.randomDelay(2000, 4000);
+
+          const title = (await page.title().catch(() => "")) || "";
+          const bodyText = (await page.locator("body").innerText({ timeout: 5000 }).catch(() => "")).toLowerCase();
 
           const jobs = await page.evaluate(() => {
             const querySelectorAllWithFallback = (selectors) => {
@@ -51,8 +66,28 @@ export class InternshalaScraper extends BaseScraper {
               const salary = card.querySelector(".stipend, .salary")?.textContent?.trim();
               if (role && company) results.push({ role, company, location, url: href, salary });
             });
-            return { results, selector };
+            const rawAnchors = document.querySelectorAll("a[href*='/job/'], a[href*='/internship/']").length;
+            return { results, selector, rawAnchors };
           });
+
+          const pageHealth = classifyBrowserPage({
+            httpStatus: response?.status(),
+            title,
+            bodyText,
+            rawAnchors: jobs.rawAnchors || 0,
+            cards: jobs.results.length,
+            expectedMinCards: config.expected_min_cards?.internshala || 20,
+          });
+          queryHealthStates.push(pageHealth);
+
+          if (pageHealth === HEALTH.BLOCKED) {
+            logger.warn(`   Internshala BLOCKED: title="${title.slice(0, 80)}"`);
+            break;
+          }
+          if (pageHealth === HEALTH.SELECTOR_BROKEN) {
+            logger.error(`   CRITICAL: Internshala SELECTOR_BROKEN! ${jobs.rawAnchors} job anchors found but 0 cards matched.`);
+            break;
+          }
 
           totalRaw += jobs.results.length;
 
@@ -75,21 +110,22 @@ export class InternshalaScraper extends BaseScraper {
           }
           logger.info(`   ${jobs.results.length} jobs found${jobs.selector ? ` via ${jobs.selector}` : ""}`);
           await this.randomDelay(3000, 6000);
-        } catch {
-          logger.warn("   error scraping");
+        } catch (err) {
+          queryHealthStates.push(HEALTH.ERROR);
+          logger.warn(`   error scraping "${kw}": ${err?.message?.slice(0, 150) || "unknown error"}`);
         }
       }
       await context.close();
     } catch (e) {
-      logger.error(`   Internshala error: ${e.message.slice(0, 60)}`);
+      logger.error(`   Internshala error: ${e.message}`);
       if (context) await context.close().catch(() => {});
       results.failed = true;
     }
-    const expectedMin = config.expected_min_cards?.internshala || 20;
-    if (totalRaw >= expectedMin) {
-      results.healthStatus = HEALTH.HEALTHY;
-    } else if (totalRaw > 0) {
-      results.healthStatus = HEALTH.DEGRADED;
+    if (queryHealthStates.length > 0) {
+      results.healthStatus = aggregateHealthStates(queryHealthStates);
+      if (FAILING.has(results.healthStatus)) {
+        results.failed = true;
+      }
     } else if (results.failed) {
       results.healthStatus = HEALTH.ERROR;
     } else {

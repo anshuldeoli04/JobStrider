@@ -35,6 +35,11 @@ const PURE_TRACKING_PARAMS = new Set([
   "ncid",
   "cmpid",
   "wt.mc_id",
+  "src",
+  "xp",
+  "px",
+  "position",
+  "pagenum",
 ]);
 
 // Non-job URL path segments that indicate policy, corporate, or system pages
@@ -247,12 +252,19 @@ export function canonicalizeUrl(rawUrl) {
  */
 export function normalizeCompany(company) {
   if (!company || typeof company !== "string") return "";
-  return company
+  const base = company
+    .replace(/[^a-zA-Z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!base) return "";
+  const stripped = company
     .replace(COMPANY_SUFFIX_REGEX, "")
     .replace(/[^a-zA-Z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
+  return stripped || base;
 }
 
 /**
@@ -322,7 +334,14 @@ export function isSameJob(jobA = {}, jobB = {}) {
   const urlB = canonicalizeUrl(jobB.url || jobB.apply_url || jobB.hostedUrl || jobB.href);
 
   if (urlA && urlB) {
-    return urlA === urlB;
+    if (urlA === urlB) return true;
+    try {
+      const hostA = new URL(urlA).hostname;
+      const hostB = new URL(urlB).hostname;
+      if (isSameRegistrableDomain(hostA, hostB)) {
+        return false;
+      }
+    } catch {}
   }
 
   const roleA = normalizeRole(jobA.role || jobA.title);

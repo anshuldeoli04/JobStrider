@@ -34,7 +34,8 @@ export const DEFAULT_INDIA_ALIASES = [
   "chandigarh", "mohali", "punjab", "haryana",
   "indore", "madhya pradesh",
   "kochi", "cochin", "kerala",
-  "karnataka"
+  "karnataka",
+  "coimbatore", "bhubaneswar", "thiruvananthapuram", "surat", "nagpur", "vadodara"
 ];
 
 export function isLocationFit(locStr, config = {}, source = "") {
@@ -49,8 +50,12 @@ export function isLocationFit(locStr, config = {}, source = "") {
     return src.includes("naukri") || src.includes("internshala");
   }
 
+  if (/\b(?:not in|outside|excluding|except|no)\s+india\b/i.test(loc)) {
+    return false;
+  }
+
   const indiaAliases = Array.isArray(config.india_locations) && config.india_locations.length > 0
-    ? config.india_locations.map((a) => a.toLowerCase().trim())
+    ? [...new Set([...DEFAULT_INDIA_ALIASES, ...config.india_locations.map((a) => a.toLowerCase().trim()).filter(Boolean)])]
     : DEFAULT_INDIA_ALIASES;
 
   const hasIndiaAlias = indiaAliases.some((alias) => {
@@ -59,6 +64,16 @@ export function isLocationFit(locStr, config = {}, source = "") {
   });
   if (hasIndiaAlias) {
     return true;
+  }
+
+  const hasForeignCityOrTimezone =
+    /\b(?:est|pst|cst|mst|edt|pdt|cdt|mdt|cet|cest|bst|gmt)\s*(?:timezone|only)?\b/i.test(loc) ||
+    /\butc\s*-\s*\d+\b/i.test(String(locStr)) ||
+    /\b(?:san francisco|new york|austin|seattle|boston|los angeles|chicago|atlanta|denver|california|texas|washington|bay area|london|berlin|amsterdam|toronto|vancouver|sydney|melbourne|tokyo)\b/i.test(loc) ||
+    /\b(?:ca|ny|tx|wa|ma|il)\s+remote\b|\bremote\s+(?:ca|ny|tx|wa|ma|il)\b/i.test(loc) ||
+    /,\s*(?:ca|ny|tx|wa|ma|il)\b/i.test(String(locStr));
+  if (hasForeignCityOrTimezone) {
+    return false;
   }
 
   for (const foreign of NON_INDIA_REGIONS) {

@@ -12,11 +12,23 @@ export const TASK_ROUTING = {
   score_job: "gemini",
   tailor_resume: "gemini",
   score_report: "gemini",
+  pre_screen_job: "groq",
+  compress_jd: "groq",
   cover_letter: "groq",
   extract_skills: "groq",
   summarize_jd: "groq",
   interview_prep: "groq",
 };
+
+export function hasGroqConfigured(options = {}) {
+  const key = String(
+    options.groqApiKey ??
+      options.config?.groq_api_key ??
+      process.env.GROQ_API_KEY ??
+      ""
+  ).trim();
+  return Boolean(key && !/YOUR_GROQ_API_KEY/i.test(key));
+}
 
 const INTER_CALL_DELAY_MS = 6500;
 
@@ -169,7 +181,7 @@ export function updateProviderHealth(provider, info) {
     console.log(`[${provider}] rate_minute status=429${quotaDetail} retry=${retrySec}s`);
     logLLM(`[Circuit Breaker] ${provider} rate_minute cooling down for ${retrySec}s.`);
   } else if (info.kind === "auth") {
-    providerHealth[provider].until = Infinity;
+    providerHealth[provider].until = Number.MAX_SAFE_INTEGER;
     providerHealth[provider].why = "Authentication / API key error";
     console.log(`[${provider}] auth error: disabled`);
     logLLM(`[Circuit Breaker] ${provider} disabled (Auth error).`);
@@ -232,12 +244,20 @@ async function executeGeminiWithPacing(messages, options = {}) {
 export async function callLLM(taskType, messages, options = {}) {
   getProviderHealth();
   const preferred = options.provider || TASK_ROUTING[taskType] || "gemini";
-  // N-2: Default allowGroqFallback to false for score_job to prevent silent degraded evaluation
-  const allowFallback = options.allowGroqFallback ?? (taskType === "score_job" ? false : true);
+  const groqScoringOptIn = Boolean(
+    options.config?.allow_groq_scoring_fallback ||
+      process.env.ALLOW_GROQ_SCORING_FALLBACK === "true"
+  );
+  // N-2: Default allowGroqFallback to false for score_job unless explicitly opted in;
+  // Groq-routed tasks (pre_screen_job, compress_jd, interview_prep, cover_letter,
+  // extract_skills, summarize_jd) never silently fall back to Gemini unless allowGeminiFallback === true.
+  const allowGroqFallback =
+    options.allowGroqFallback ?? (taskType === "score_job" ? groqScoringOptIn : true);
+  const allowGeminiFallback = options.allowGeminiFallback === true;
 
   const order = preferred === "gemini"
-    ? (allowFallback ? ["gemini", "groq"] : ["gemini"])
-    : (allowFallback ? ["groq", "gemini"] : ["groq"]);
+    ? (allowGroqFallback ? ["gemini", "groq"] : ["gemini"])
+    : (allowGeminiFallback ? ["groq", "gemini"] : ["groq"]);
 
   let lastError = null;
 

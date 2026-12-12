@@ -3,25 +3,25 @@ import { FileText, Upload, CheckCircle2, AlertCircle, Loader2, Sparkles } from '
 import { useAppStore } from '../../store/useAppStore';
 import ModalDialog from './ModalDialog';
 
-const STARTER_RESUME_GUIDE = `# Your Full Name
-Email: you@example.com | Phone: +91 98765 43210 | City: Bengaluru, India
-LinkedIn: linkedin.com/in/yourname | GitHub: github.com/yourname
+const STARTER_RESUME_GUIDE = `# [[Your Full Name]]
+Email: [[you@example.com]] | Phone: [[+91 98765 43210]] | City: [[Your City, India]]
+LinkedIn: linkedin.com/in/[[your-handle]] | GitHub: github.com/[[your-handle]]
 
 ## Summary
-Motivated software developer experienced in building modern web apps, APIs, and responsive user interfaces.
+[[2-3 sentences about your background, core technologies, and target roles.]]
 
 ## Skills
-- Languages: JavaScript, Python, Java, SQL
-- Frameworks: React, Node.js, Express
-- Tools: Git, Docker, PostgreSQL
+- Languages: [[JavaScript, Python, SQL]]
+- Frameworks: [[React, Node.js, Express]]
+- Tools: [[Git, Docker, PostgreSQL]]
 
 ## Projects
-### Project Name
-- Built a full-stack web application improving task tracking and reporting.
-- Integrated REST APIs and automated validation checks.
+### [[Project Name]]
+- [[Describe what you built, the technologies used, and the measurable result.]]
+- [[Describe another key feature, API integration, or performance improvement.]]
 
 ## Education
-B.Tech / B.Sc in Computer Science — University Name (2020 - 2024)
+[[Degree & Major]] — [[University Name]] ([[Start Year]] - [[End Year]])
 `;
 
 export default function ResumeModal() {
@@ -37,6 +37,8 @@ export default function ResumeModal() {
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dragActive, setDragActive] = useState(false);
+  const [modalError, setModalError] = useState('');
+  const [pdfReviewHint, setPdfReviewHint] = useState('');
 
   const fileInputRef = useRef(null);
   const uploadTabRef = useRef(null);
@@ -47,16 +49,25 @@ export default function ResumeModal() {
     if (isOpen) {
       setCvText(config?.cv_content || '');
       setActiveTab(config?.has_cv ? 'edit' : 'upload');
+      setModalError('');
+      setPdfReviewHint('');
     }
-  }, [isOpen, config?.cv_content, config?.has_cv]);
+    // Only initialize when modal opens so PDF upload state updates do not reset activeTab/errors
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   const trimmedLength = cvText.trim().length;
   const wordCount = cvText.trim() ? cvText.trim().split(/\s+/).filter(Boolean).length : 0;
+  const hasPlaceholders = /\[\[[^\]\n]{2,80}\]\]/.test(cvText);
   const hasResume = Boolean(config?.has_cv);
 
   const handlePdfUpload = async (file) => {
+    setModalError('');
+    setPdfReviewHint('');
     if (!file || !file.name.toLowerCase().endsWith('.pdf')) {
-      pushToast({ type: 'error', title: 'PDF file needed', message: 'Please choose a .pdf resume file.' });
+      const msg = 'Please choose a valid .pdf resume file.';
+      setModalError(msg);
+      pushToast({ type: 'error', title: 'PDF file needed', message: msg });
       return;
     }
 
@@ -64,12 +75,19 @@ export default function ResumeModal() {
     try {
       const res = await uploadCvPdf(file);
       if (res?.cv_content) setCvText(res.cv_content);
-      close();
+      if (res?.warning) {
+        setModalError(res.warning);
+      } else {
+        setPdfReviewHint('Review the extracted text below and fix any formatting or column-order issues, then click Save Resume (or close if it looks good).');
+      }
+      setActiveTab('edit');
     } catch (err) {
+      const msg = err?.response?.data?.error || err.message || 'Try pasting your resume text instead.';
+      setModalError(msg);
       pushToast({
         type: 'error',
         title: 'Could not read PDF',
-        message: err?.response?.data?.error || err.message || 'Try pasting your resume text instead.'
+        message: msg
       });
     } finally {
       setUploading(false);
@@ -78,11 +96,25 @@ export default function ResumeModal() {
 
   const handleSaveText = async (e) => {
     e.preventDefault();
+    setModalError('');
+    setPdfReviewHint('');
+    if (hasPlaceholders) {
+      const msg = 'Please replace all [[...]] template placeholders with your real resume details before saving.';
+      setModalError(msg);
+      pushToast({
+        type: 'warning',
+        title: 'Template placeholders remaining',
+        message: msg
+      });
+      return;
+    }
     if (trimmedLength < 200) {
+      const msg = 'Please include at least 200 characters (skills, projects, or experience) so AI can evaluate jobs accurately.';
+      setModalError(msg);
       pushToast({
         type: 'warning',
         title: 'Add a bit more detail',
-        message: 'Please include at least 200 characters (skills, projects, or experience) so AI can evaluate jobs accurately.'
+        message: msg
       });
       return;
     }
@@ -92,10 +124,12 @@ export default function ResumeModal() {
       await saveConfig({ cv_content: cvText });
       close();
     } catch (err) {
+      const msg = err?.response?.data?.error || err.message;
+      setModalError(msg);
       pushToast({
         type: 'error',
         title: 'Save failed',
-        message: err?.response?.data?.error || err.message
+        message: msg
       });
     } finally {
       setSaving(false);
@@ -152,6 +186,46 @@ export default function ResumeModal() {
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {modalError && (
+          <div
+            role="alert"
+            style={{
+              padding: '10px 14px',
+              borderRadius: 10,
+              background: 'var(--danger-bg)',
+              border: '1px solid var(--danger-border)',
+              color: 'var(--danger)',
+              fontSize: '0.84rem',
+              fontWeight: 600,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8
+            }}
+          >
+            <AlertCircle size={16} style={{ flexShrink: 0 }} />
+            <span>{modalError}</span>
+          </div>
+        )}
+        {pdfReviewHint && !modalError && (
+          <div
+            role="status"
+            style={{
+              padding: '10px 14px',
+              borderRadius: 10,
+              background: 'var(--info-bg)',
+              border: '1px solid var(--info-border)',
+              color: 'var(--info)',
+              fontSize: '0.84rem',
+              fontWeight: 600,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8
+            }}
+          >
+            <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+            <span>{pdfReviewHint}</span>
+          </div>
+        )}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
           <div className="tablist" role="tablist" aria-label="Resume input method" onKeyDown={handleTabKeyDown}>
             <button
@@ -222,7 +296,9 @@ export default function ResumeModal() {
                 className="visually-hidden"
                 aria-label="Choose resume PDF file"
                 onChange={(e) => {
-                  if (e.target.files?.[0]) handlePdfUpload(e.target.files[0]);
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) handlePdfUpload(file);
                 }}
               />
               <div
@@ -308,9 +384,11 @@ export default function ResumeModal() {
             />
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
               <span>
-                {trimmedLength < 200
-                  ? `Add ${200 - trimmedLength} more characters for accurate AI matching.`
-                  : 'Looks good — enough detail for accurate AI matching.'}
+                {hasPlaceholders
+                  ? 'Replace all [[...]] placeholders with your real details before saving.'
+                  : trimmedLength < 200
+                    ? `Add ${200 - trimmedLength} more characters for accurate AI matching.`
+                    : 'Looks good — enough detail for accurate AI matching.'}
               </span>
               <span style={{ fontFamily: 'var(--font-mono)' }}>{wordCount} words</span>
             </div>

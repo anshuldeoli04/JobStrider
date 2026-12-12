@@ -21,13 +21,15 @@ import {
   validateEvaluation,
   withFileLockSync,
   writeJsonFileAtomic,
+  recordGeminiSaved,
   SCAN_RESULTS_FILE,
 } from "./config-utils.mjs";
-import { callLLM, QuotaExhaustedError } from "./llm/llmClient.mjs";
-import { getCompactCVProfile, buildScanEvaluationPrompt } from "./llm/evalPrompt.mjs";
+import { callLLM, hasGroqConfigured, QuotaExhaustedError } from "./llm/llmClient.mjs";
+import { getCompactCVProfile, buildPreScreenPrompt, buildScanEvaluationPrompt } from "./llm/evalPrompt.mjs";
 import { safeJsonParse } from "./llm/jsonUtils.mjs";
 import { logLLM } from "./llm/logger.mjs";
 import { jobKey, isSameJob } from "./jobIdentity.mjs";
+import { validateSafeUrl } from "./src/utils/urlValidator.mjs";
 
 export const PAGE_SIZE = 25;
 const SCAN_TABLE_LIMIT = PAGE_SIZE;
@@ -186,6 +188,7 @@ export function markEvaluated(job, status = "evaluated", error = null, evalResul
           if (resObj.salary_estimate) results[idx].salary_estimate = resObj.salary_estimate;
         }
         delete results[idx].last_error;
+        delete results[idx].eval_attempts;
       } else if (status === "error" || error) {
         const attempts = Number(results[idx].eval_attempts || 0) + 1;
         results[idx].eval_attempts = attempts;
@@ -539,9 +542,12 @@ export async function ensureJobContent(job) {
   }
   if (!job.url) return null;
 
+  const urlCheck = await validateSafeUrl(job.url).catch(() => ({ safe: false }));
+  if (!urlCheck?.safe) return null;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
     const resp = await fetch(job.url, {
       signal: controller.signal,
       headers: {
@@ -549,15 +555,28 @@ export async function ensureJobContent(job) {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
       },
     });
-    clearTimeout(timeout);
     if (resp.ok) {
       const html = await resp.text();
       const cleaned = html
-        .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, " ")
-        .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, " ")
+        .replace(/<!--[\s\S]*?-->/g, " ")
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+        .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
         .replace(/<[^>]+>/g, " ")
         .replace(/&nbsp;/gi, " ")
         .replace(/&amp;/gi, "&")
+        .replace(/&lt;/gi, "<")
+        .replace(/&gt;/gi, ">")
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&apos;/gi, "'")
+        .replace(/&#(\d+);/g, (_, code) => {
+          const n = Number(code);
+          return n >= 32 && n <= 0x10ffff ? String.fromCodePoint(n) : " ";
+        })
+        .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+          const n = parseInt(hex, 16);
+          return n >= 32 && n <= 0x10ffff ? String.fromCodePoint(n) : " ";
+        })
         .replace(/\s+/g, " ")
         .trim();
       if (isValidJobContent(cleaned)) {
@@ -565,13 +584,89 @@ export async function ensureJobContent(job) {
         return job.content;
       }
     }
-  } catch {}
+  } catch {} finally {
+    clearTimeout(timeout);
+  }
   return null;
+}
+
+export async function runStage1PreScreen(job, cvCompact, experienceProfile, config) {
+  const preScreenEnabled =
+    config?.groq_prescreen_enabled !== false && process.env.GROQ_PRESCREEN_ENABLED !== "false";
+  if (!preScreenEnabled || !hasGroqConfigured({ config })) {
+    return { rejected: false };
+  }
+
+  try {
+    const prePrompt = buildPreScreenPrompt(job, cvCompact, experienceProfile);
+    const preResponse = await callLLM(
+      "pre_screen_job",
+      [
+        { role: "system", content: "You are a fast job pre-screener returning valid JSON only." },
+        { role: "user", content: prePrompt },
+      ],
+      {
+        config,
+        temperature: 0.0,
+        maxOutputTokens: 256,
+        responseFormat: { type: "json_object" },
+        allowGroqFallback: false,
+      }
+    );
+
+    const parsedPre = safeJsonParse(preResponse?.text || String(preResponse));
+    const quickScore = Number(parsedPre?.quick_score);
+    const isClearReject =
+      parsedPre?.pass === false && Number.isFinite(quickScore) && quickScore <= 4.0;
+
+    if (!isClearReject) {
+      return { rejected: false };
+    }
+
+    recordGeminiSaved();
+    const clampedScore = Math.min(4.0, Math.max(1.0, Math.round(quickScore * 10) / 10));
+    const reason = String(parsedPre?.reason || "Clear mismatch rejected at Stage-1 Groq pre-screen.");
+    const hasDescription = isValidJobContent(job.content);
+    const evaluation = validateEvaluation(
+      {
+        score: clampedScore,
+        verdict: "Skip",
+        fit_summary: reason,
+        gaps: [reason],
+        action: "Skipped at Stage-1 Groq pre-screen (Gemini quota saved).",
+        salary_estimate: job.salary || "Not specified",
+      },
+      {
+        company: job.company,
+        role: job.role,
+        location: job.location,
+        provider: "groq",
+        model: preResponse?.model || "",
+        evaluated_by: `groq/${preResponse?.model || "pre-screen"} (pre-screen)`,
+        hasDescription,
+        gradeThresholds: config?.grade_thresholds,
+      }
+    );
+
+    return { rejected: true, evaluation };
+  } catch (err) {
+    logLLM(`[Pre-Screen] Groq stage-1 skipped (${err.message.slice(0, 80)}); proceeding to Gemini.`);
+    return { rejected: false };
+  }
 }
 
 export async function evaluateJob(job, cvCompact, experienceProfile, config) {
   await ensureJobContent(job);
-  const prompt = buildScanEvaluationPrompt(job, cvCompact, experienceProfile);
+
+  const preScreen = await runStage1PreScreen(job, cvCompact, experienceProfile, config);
+  if (preScreen.rejected && preScreen.evaluation) {
+    return preScreen.evaluation;
+  }
+
+  const allowScoringFallback = Boolean(
+    config?.allow_groq_scoring_fallback || process.env.ALLOW_GROQ_SCORING_FALLBACK === "true"
+  );
+  const prompt = buildScanEvaluationPrompt(job, cvCompact, experienceProfile, config);
   const response = await callLLM("score_job", [
     {
       role: "system",
@@ -587,7 +682,7 @@ export async function evaluateJob(job, cvCompact, experienceProfile, config) {
     maxOutputTokens: 1024,
     thinkingBudget: 0,
     responseFormat: { type: "json_object" },
-    allowGroqFallback: false,
+    allowGroqFallback: allowScoringFallback,
   });
 
   if (process.argv.includes("--verbose")) {
@@ -605,17 +700,39 @@ export async function evaluateJob(job, cvCompact, experienceProfile, config) {
   const rawText = response?.text || String(response);
   const parsed = safeJsonParse(rawText);
   const hasDescription = isValidJobContent(job.content);
+  const usedGroqFallback = response?.provider === "groq";
 
-  return validateEvaluation(parsed, {
+  const validated = validateEvaluation(parsed, {
     company: job.company,
     role: job.role,
     location: job.location,
     provider: response?.provider,
     model: response?.model,
-    evaluated_by: response?.provider ? `${response.provider}/${response.model}` : "gemini",
+    evaluated_by: response?.provider
+      ? `${response.provider}/${response.model}${usedGroqFallback ? " (fallback)" : ""}`
+      : "gemini",
     hasDescription,
     gradeThresholds: config.grade_thresholds,
   });
+
+  if (usedGroqFallback) {
+    validated.needs_gemini_recheck = true;
+  }
+  return validated;
+}
+
+function selectAndRankJobs(allResults, retryErrors, experienceProfile, config) {
+  const pending = allResults.filter(
+    (r) => r.status === "new" || (retryErrors && (r.status === "error" || r.status === "failed"))
+  );
+  const compatible = pending.filter(
+    (job) => assessExperienceFit(job, experienceProfile, config).compatible
+  );
+  for (const job of compatible) {
+    job.preRankScore = computePreRankScore(job, config, experienceProfile);
+  }
+  compatible.sort((a, b) => (b.preRankScore || 0) - (a.preRankScore || 0));
+  return { pending, jobs: compatible };
 }
 
 async function main() {
@@ -639,11 +756,11 @@ async function main() {
   const offsetArg = args.find((a) => a.startsWith("--offset="))?.split("=")[1];
   let offset = offsetArg ? Math.max(0, parseInt(offsetArg, 10) || 0) : 0;
   const nonInteractive = args.includes("--non-interactive");
-  const retryErrors = args.includes("--retry-errors") || modeArg === "retry-errors";
+  let retryErrors = args.includes("--retry-errors") || modeArg === "retry-errors";
   const experienceProfile = getExperienceProfile(config);
 
   const allResults = loadScanResults();
-  const pending = allResults.filter((r) => r.status === "new" || (retryErrors && (r.status === "error" || r.status === "failed")));
+  let { pending, jobs } = selectAndRankJobs(allResults, retryErrors, experienceProfile, config);
 
   if (pending.length === 0) {
     console.log(
@@ -652,22 +769,13 @@ async function main() {
         : "All discovered jobs have already been evaluated or none found."
     );
     console.log("Tip: To retry error rows, run: node scan-evaluate.mjs --retry-errors --mode=all\n");
-    return;
+    return { quotaExhausted: false };
   }
 
-  const experienceFiltered = pending.filter((job) => assessExperienceFit(job, experienceProfile).compatible);
-
-  if (experienceFiltered.length === 0) {
+  if (jobs.length === 0) {
     console.log(`Discovered ${pending.length} jobs, but none matched ${experienceProfile.label}.`);
-    return;
+    return { quotaExhausted: false };
   }
-
-  const jobs = experienceFiltered;
-  for (const job of jobs) {
-    job.preRankScore = computePreRankScore(job, config, experienceProfile);
-  }
-  // Sort deterministically by pre-rank score descending
-  jobs.sort((a, b) => (b.preRankScore || 0) - (a.preRankScore || 0));
 
   const totalPages = Math.ceil(jobs.length / PAGE_SIZE) || 1;
   let currentPage = 0;
@@ -690,8 +798,13 @@ async function main() {
           if (currentPage > 0) currentPage--;
         } else if (input === "q" || input === "Q") {
           process.exit(0);
-        } else if (input.toLowerCase() === "all" || input.toLowerCase() === "retry-errors") {
+        } else if (input.toLowerCase() === "all") {
           choice = "all";
+          break;
+        } else if (input.toLowerCase() === "retry-errors") {
+          retryErrors = true;
+          choice = "retry-errors";
+          ({ pending, jobs } = selectAndRankJobs(allResults, true, experienceProfile, config));
           break;
         } else if (input.toLowerCase() === "auto") {
           choice = "auto";
@@ -733,7 +846,7 @@ async function main() {
 
   if (toEvaluate.length === 0) {
     console.log("No valid selection.");
-    return;
+    return { quotaExhausted: false };
   }
 
   const autoMode = choice?.toLowerCase() === "auto";
@@ -747,6 +860,8 @@ async function main() {
 
   let saved = 0;
   let failed = 0;
+  let stayedInPending = 0;
+  let quotaExhausted = false;
 
   const evalBudgetMs = Number(process.env.EVAL_TIME_BUDGET_MS || 8 * 60 * 1000);
   const evalStartedAt = Date.now();
@@ -823,6 +938,7 @@ async function main() {
       }
     } catch (error) {
       if (error.name === "QuotaExhaustedError" || error.isQuotaExhausted) {
+        quotaExhausted = true;
         console.log(`\n${"─".repeat(70)}`);
         console.log(`[QUOTA EXHAUSTED] ${error.message}`);
         const pendingCount = toEvaluate.length - i;
@@ -837,6 +953,9 @@ async function main() {
       const updatedRecord = markEvaluated(job, isPermanentFail ? "failed" : "error", error);
       const attempts = updatedRecord?.eval_attempts || job.eval_attempts;
       const finalStatus = updatedRecord?.status || (isPermanentFail ? "failed" : "new");
+      if (finalStatus === "new" || (retryErrors && finalStatus === "failed")) {
+        stayedInPending++;
+      }
 
       console.log(`${"─".repeat(70)}`);
       console.log(`[${current}/${total}] ${company} — ${title}`);
@@ -859,25 +978,31 @@ async function main() {
   }
   console.log("Run node tracker.mjs to review all tracked applications.\n");
 
-  if (!nonInteractive && queueRemaining > 0) {
+  if (!nonInteractive && !quotaExhausted && queueRemaining > 0) {
     const nextAns = await askQuestion(`${queueRemaining} jobs pending in queue. Evaluate next batch of ${limit || 12}? (y/n): `);
     if (nextAns.toLowerCase() === "y") {
       process.argv = process.argv.filter((a) => !a.startsWith("--offset="));
-      process.argv.push(`--offset=${offset + toEvaluate.length}`);
-      await main();
-      return;
+      process.argv.push(`--offset=${offset + stayedInPending}`);
+      return await main();
     }
   }
 
   if (activeReadline) {
     activeReadline.close();
   }
+  return { quotaExhausted };
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
 if (isMain) {
-  main().catch((err) => {
-    console.error("Evaluation script fatal error:", err.message);
-    process.exit(1);
-  });
+  main()
+    .then((res) => {
+      if (res?.quotaExhausted) {
+        process.exitCode = 2;
+      }
+    })
+    .catch((err) => {
+      console.error("Evaluation script fatal error:", err.message);
+      process.exit(1);
+    });
 }

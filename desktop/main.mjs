@@ -1,6 +1,7 @@
 import { app, BrowserWindow, shell, dialog } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 // Prevent Chromium disk cache lockups / Access Denied issues on Windows
@@ -26,12 +27,66 @@ try {
 
 process.env.JOBSTRIDER_TEST_WORKSPACE = workspaceDir;
 process.env.HOST = '127.0.0.1';
-process.env.PORT = process.env.PORT || '3001';
+
+const DEFAULT_DESKTOP_PORT = 3847;
+const portConfigPath = path.join(userDataDir, 'desktop-port.json');
+
+function isPortAvailable(port) {
+  return new Promise((resolve) => {
+    const tester = net.createServer();
+    tester.once('error', () => resolve(false));
+    tester.once('listening', () => {
+      tester.close(() => resolve(true));
+    });
+    tester.listen(port, '127.0.0.1');
+  });
+}
+
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = addr && typeof addr === 'object' ? addr.port : DEFAULT_DESKTOP_PORT;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function resolveDesktopPort() {
+  if (process.env.PORT && process.env.PORT !== '0') {
+    return Number(process.env.PORT);
+  }
+  let preferred = DEFAULT_DESKTOP_PORT;
+  try {
+    if (fs.existsSync(portConfigPath)) {
+      const saved = JSON.parse(fs.readFileSync(portConfigPath, 'utf8'));
+      if (Number.isInteger(saved?.port) && saved.port > 1024 && saved.port < 65535) {
+        preferred = saved.port;
+      }
+    }
+  } catch {}
+
+  if (await isPortAvailable(preferred)) {
+    try {
+      fs.writeFileSync(portConfigPath, JSON.stringify({ port: preferred }), 'utf8');
+    } catch {}
+    return preferred;
+  }
+
+  const fallbackPort = await findFreePort();
+  try {
+    fs.writeFileSync(portConfigPath, JSON.stringify({ port: fallbackPort }), 'utf8');
+  } catch {}
+  return fallbackPort;
+}
 
 // Single-instance lock prevents multiple colliding desktop instances
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
+  process.exit(0);
 }
 
 const logPath = path.join(userDataDir, 'jobstrider.log');
@@ -89,8 +144,8 @@ async function createWindow(port) {
     autoHideMenuBar: true,
   });
 
-  mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
-    logDebug(`[Renderer L${level}] ${message} (${sourceId}:${line})`);
+  mainWindow.webContents.on('console-message', (event) => {
+    logDebug(`[Renderer L${event.level}] ${event.message} (${event.sourceId}:${event.lineNumber})`);
   });
 
   const appUrl = `http://127.0.0.1:${port}`;
@@ -117,13 +172,30 @@ async function createWindow(port) {
   mainWindow.show();
   mainWindow.focus();
 
+  const allowedOrigin = `http://127.0.0.1:${port}`;
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    try {
+      const parsed = new URL(targetUrl);
+      if (parsed.origin !== allowedOrigin) {
+        event.preventDefault();
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          shell.openExternal(targetUrl).catch(() => {});
+        }
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
+
   // Open external links (affiliate links, course platforms, job listings) in the user's default system browser
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      shell.openExternal(url);
-      return { action: 'deny' };
-    }
-    return { action: 'allow' };
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        shell.openExternal(url).catch(() => {});
+      }
+    } catch {}
+    return { action: 'deny' };
   });
 
   mainWindow.on('closed', () => {
@@ -139,30 +211,55 @@ app.on('second-instance', () => {
   }
 });
 
-app.whenReady().then(async () => {
-  try {
-    apiServer = await startBackend();
-    const port = process.env.PORT || 3001;
-    const isReady = await waitForServer(port);
-    if (!isReady) {
-      throw new Error(`JobStrider backend server failed to bind to port ${port} within 10 seconds.`);
-    }
-    await createWindow(port);
-  } catch (err) {
-    console.error('Failed to start JobStrider desktop application:', err);
-    dialog.showErrorBox(
-      'JobStrider Startup Error',
-      `Failed to start backend server:\n\n${err?.stack || err?.message || err}`
-    );
-    app.quit();
-  }
+if (gotTheLock) {
+  app.whenReady().then(async () => {
+    try {
+      const distIndexPath = path.join(repoRoot, 'frontend', 'dist', 'index.html');
+      if (!fs.existsSync(distIndexPath)) {
+        throw new Error(
+          'Frontend UI bundle (frontend/dist/index.html) is missing. Please run "npm run ui:build" or reinstall the application.'
+        );
+      }
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow(process.env.PORT || 3001);
+      const preferredPort = await resolveDesktopPort();
+      process.env.PORT = String(preferredPort);
+
+      apiServer = await startBackend();
+      if (!apiServer) {
+        throw new Error('JobStrider backend server failed to initialize.');
+      }
+      if (!apiServer.listening) {
+        await new Promise((resolve, reject) => {
+          apiServer.once('listening', resolve);
+          apiServer.once('error', reject);
+        });
+      }
+      const addr = apiServer.address();
+      const port = (addr && typeof addr === 'object' ? addr.port : null) || preferredPort || 3001;
+      const isReady = await waitForServer(port);
+      if (!isReady) {
+        throw new Error(`JobStrider backend server failed to bind to port ${port} within 10 seconds.`);
+      }
+      await createWindow(port);
+    } catch (err) {
+      logDebug(`[startup error] ${err?.stack || err}`);
+      console.error('Failed to start JobStrider desktop application:', err);
+      dialog.showErrorBox(
+        'JobStrider Startup Error',
+        `JobStrider could not start properly.\n\nDetails: ${err?.message || 'Unknown startup error'}\n\nDiagnostic details have been saved to:\n${logPath}`
+      );
+      app.quit();
     }
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        const addr = apiServer?.address?.();
+        const port = (addr && typeof addr === 'object' ? addr.port : null) || 3001;
+        createWindow(port);
+      }
+    });
   });
-});
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
@@ -171,7 +268,10 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
-  if (apiServer && typeof apiServer.close === 'function') {
-    apiServer.close();
+  if (apiServer) {
+    try { apiServer.closeAllConnections?.(); } catch {}
+    if (typeof apiServer.close === 'function') {
+      apiServer.close();
+    }
   }
 });

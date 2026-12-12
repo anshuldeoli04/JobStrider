@@ -10,20 +10,48 @@ import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { chromium } from "playwright";
 
+async function launchBrowserWithFallback(sandboxArgs) {
+  const attempts = [
+    {
+      label: "Playwright Chromium",
+      options: { headless: true, args: ["--headless=new", ...sandboxArgs] },
+    },
+    {
+      label: "Microsoft Edge",
+      options: { channel: "msedge", headless: true, args: ["--headless=new", ...sandboxArgs] },
+    },
+    {
+      label: "Google Chrome",
+      options: { channel: "chrome", headless: true, args: ["--headless=new", ...sandboxArgs] },
+    },
+  ];
+
+  const errors = [];
+  for (const attempt of attempts) {
+    try {
+      return await chromium.launch(attempt.options);
+    } catch (error) {
+      errors.push(`${attempt.label}: ${error.message}`);
+    }
+  }
+
+  throw new Error(
+    `Unable to launch Chromium, Microsoft Edge, or Google Chrome for PDF generation. Install Playwright Chromium ("npx playwright install chromium") or install Edge/Chrome. Details: ${errors.join(" | ")}`
+  );
+}
+
 async function main() {
   const [, , htmlFileArg, pdfFileArg] = process.argv;
 
   if (!htmlFileArg || !pdfFileArg) {
-    console.error("Usage: node generate-pdf.mjs input.html output.pdf");
-    process.exit(1);
+    throw new Error("Usage: node generate-pdf.mjs input.html output.pdf");
   }
 
   const htmlFile = path.resolve(htmlFileArg);
   const pdfFile = path.resolve(pdfFileArg);
 
   if (!fs.existsSync(htmlFile)) {
-    console.error(`ERROR: HTML file not found: ${htmlFile}`);
-    process.exit(1);
+    throw new Error(`HTML file not found: ${htmlFile}`);
   }
 
   fs.mkdirSync(path.dirname(pdfFile), { recursive: true });
@@ -35,7 +63,7 @@ async function main() {
     fs.existsSync("/.dockerenv")
   ) ? ["--no-sandbox", "--disable-setuid-sandbox"] : [];
 
-  const browser = await chromium.launch({ headless: true, args: ["--headless=new", ...sandboxArgs] });
+  const browser = await launchBrowserWithFallback(sandboxArgs);
   try {
     const page = await browser.newPage({ viewport: { width: 1240, height: 1754 } });
     await page.goto(pathToFileURL(htmlFile).href, { waitUntil: "load" });
@@ -53,8 +81,7 @@ async function main() {
 
   const stats = fs.statSync(pdfFile);
   if (stats.size < 1000) {
-    console.error(`ERROR: PDF generated but looks empty: ${pdfFile}`);
-    process.exit(1);
+    throw new Error(`PDF generated but looks empty: ${pdfFile}`);
   }
 
   console.log(`SUCCESS: ${pdfFile}`);

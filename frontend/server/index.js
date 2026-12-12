@@ -27,26 +27,41 @@ const configuredOrigins = (process.env.CORS_ORIGINS || 'http://localhost:5173,ht
   .map((origin) => origin.trim())
   .filter(Boolean);
 
-function isAllowedOrigin(origin) {
+let server = null;
+
+function getExactAllowedOrigins(req = null) {
+  const allowed = new Set(configuredOrigins);
+  const numericPort = Number(port);
+  if (Number.isInteger(numericPort) && numericPort > 0) {
+    allowed.add(`http://127.0.0.1:${numericPort}`);
+    allowed.add(`http://localhost:${numericPort}`);
+  }
+  const activePort = server?.address?.()?.port;
+  if (activePort) {
+    allowed.add(`http://127.0.0.1:${activePort}`);
+    allowed.add(`http://localhost:${activePort}`);
+  }
+  const reqHost = req?.headers?.host;
+  if (reqHost && /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(reqHost)) {
+    allowed.add(`http://${reqHost}`);
+  }
+  return allowed;
+}
+
+function isAllowedOrigin(origin, req = null) {
   if (!origin) return true;
-  if (configuredOrigins.includes(origin)) return true;
-  try {
-    const parsed = new URL(origin);
-    if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') {
-      return true;
-    }
-  } catch {}
-  return false;
+  return getExactAllowedOrigins(req).has(origin);
 }
 
 app.use(
-  cors({
-    origin(origin, callback) {
-      if (isAllowedOrigin(origin)) {
-        return callback(null, true);
-      }
-      return callback(new Error('CORS origin not allowed.'));
+  cors((req, callback) => {
+    const origin = req.headers.origin;
+    if (isAllowedOrigin(origin, req)) {
+      return callback(null, { origin: true });
     }
+    const err = new Error('CORS origin not allowed.');
+    err.statusCode = 403;
+    return callback(err);
   })
 );
 
@@ -64,7 +79,7 @@ app.use('/api/auth', express.json({ limit: '2mb' }));
 app.use('/api/evaluate', express.json({ limit: '500kb' }));
 app.use('/api/resume', express.json({ limit: '500kb' }));
 app.use(express.json({ limit: '200kb' }));
-app.use('/api/config/cv-pdf', express.raw({ type: 'application/pdf', limit: '10mb' }));
+app.use('/api/config/cv-pdf', express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '10mb' }));
 
 // Safe file download & preview route strictly confined to the isolated frontend workspace
 app.use('/files/:folder/:filename(*)', (req, res) => {
@@ -73,19 +88,25 @@ app.use('/files/:folder/:filename(*)', (req, res) => {
     if (!['output', 'reports'].includes(folder)) {
       return res.status(403).json({ error: 'Access denied.' });
     }
-    const baseDir = path.resolve(workspaceRoot, folder);
+    const baseDir = fs.realpathSync(path.resolve(workspaceRoot, folder));
     const normalizedBase = baseDir.endsWith(path.sep) ? baseDir : baseDir + path.sep;
-    const safePath = path.resolve(baseDir, filename);
-    if (!safePath.startsWith(normalizedBase)) {
+    const candidatePath = path.resolve(baseDir, filename);
+    if (!candidatePath.startsWith(normalizedBase)) {
       return res.status(403).json({ error: 'Directory traversal detected.' });
     }
-    if (!fs.existsSync(safePath)) {
+    if (!fs.existsSync(candidatePath)) {
       return res.status(404).json({ error: 'File not found.' });
+    }
+    const safePath = fs.realpathSync(candidatePath);
+    if (!safePath.startsWith(normalizedBase)) {
+      return res.status(403).json({ error: 'Directory traversal detected.' });
     }
     const stat = fs.statSync(safePath);
     if (!stat.isFile()) {
       return res.status(403).json({ error: 'Access denied.' });
     }
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'");
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.sendFile(safePath);
   } catch {
     return res.status(500).json({ error: 'Error reading file.' });
@@ -102,7 +123,6 @@ app.get('/health', (_req, res) => {
 });
 
 app.use('/api', zeroApi);
-app.use(zeroApi);
 
 const distDir = path.resolve(__dirname, '../dist');
 if (fs.existsSync(distDir)) {
@@ -133,7 +153,6 @@ app.use((error, _req, res, _next) => {
   });
 });
 
-let server = null;
 if (process.env.NODE_ENV !== 'test' && !process.env.DISABLE_SERVER_LISTEN) {
   server = app.listen(port, host, () => {
     console.log(`JobStrider bridge on http://${host}:${port}`);

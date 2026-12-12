@@ -36,6 +36,7 @@ export class BaseScraper {
         try {
           response = await fetch(currentUrl, {
             ...options,
+            signal: options.signal || AbortSignal.timeout(15000),
             redirect: "manual",
             headers: {
               Accept: "application/json,text/plain,*/*",

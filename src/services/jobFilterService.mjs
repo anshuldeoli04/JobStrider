@@ -29,12 +29,25 @@ export function decodeHtml(value = "") {
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ");
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&ndash;/g, "-")
+    .replace(/&mdash;/g, "-")
+    .replace(/&lsquo;|&rsquo;/g, "'")
+    .replace(/&ldquo;|&rdquo;/g, '"')
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : _;
+    });
 }
 
 export function stripHtml(value = "") {
-  return decodeHtml(String(value).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+  const decoded = decodeHtml(String(value));
+  return decodeHtml(decoded.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
 }
 
 export function absolutizeUrl(href, baseUrl) {
@@ -49,13 +62,13 @@ export function pushIfExperienceFit(results, job, profile, config = {}) {
   if (!job.role || !isJobTitleValid(job.role)) return;
   if (!job.company || job.company.toLowerCase() === "unknown" || job.company.toLowerCase() === "startup") return;
   if (job.url && !isJobUrlValid(job.url)) return;
-  if (!isLocationFit(job.location, config)) return;
+  if (!isLocationFit(job.location, config, job.source)) return;
 
-  const fit = assessExperienceFit(job, profile);
+  const fit = assessExperienceFit(job, profile, config);
   if (fit.compatible) {
     const canonUrl = canonicalizeUrl(job.url) || job.url || null;
     const cleanLocation =
-      job.location && job.location !== "Unknown" && job.location !== "Remote/India"
+      job.location && job.location !== "Unknown"
         ? String(job.location).trim()
         : null;
 

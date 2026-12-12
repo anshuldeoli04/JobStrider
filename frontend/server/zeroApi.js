@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -7,9 +8,12 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import Database from 'better-sqlite3';
 import { normalizeCvText } from './utils/cvParser.js';
 import { verifyPdfAts } from '../../src/services/atsVerifier.mjs';
-import { generateInterviewPrep, renderInterviewPrepMarkdown } from '../../src/services/interviewPrepService.mjs';
 import { findStaleApplications, generateFollowUpEmail, generateLinkedInNote, generateCoverNote } from '../../src/services/outreachService.mjs';
 import { readJobWithAgentReach } from '../../src/services/deepJobReader.mjs';
+import { validateSafeUrl } from '../../src/utils/urlValidator.mjs';
+import { withFileLockSync, writeJsonFileAtomic } from '../../src/utils/fileLock.mjs';
+import { normalizeGeminiError } from '../../llm/providers/gemini.mjs';
+import { jobKey } from '../../jobIdentity.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../../');
@@ -33,7 +37,9 @@ const dbFile = path.join(dataDir, 'job-ops.db');
 
 const STARTER_DEFAULTS = {
   gemini_model: 'gemini-2.5-flash',
-  groq_model: 'llama-3.3-70b-versatile',
+  groq_model: 'openai/gpt-oss-120b',
+  groq_prescreen_enabled: true,
+  allow_groq_scoring_fallback: false,
   name: '',
   experience_level: 'fresher',
   experience_years: 0,
@@ -55,12 +61,115 @@ ensureWorkspaceDirs();
 
 const router = express.Router();
 
+const IS_TEST_ENV = process.env.NODE_ENV === 'test';
+const SESSION_SECRET =
+  process.env.SESSION_SECRET ||
+  (IS_TEST_ENV ? 'jobstrider-test-session-secret-32chars' : crypto.randomBytes(32).toString('hex'));
+const SESSION_TOKEN = crypto
+  .createHmac('sha256', SESSION_SECRET)
+  .update('jobstrider-local-operator')
+  .digest('hex');
+
+const ALLOWED_UI_ORIGINS = new Set(
+  (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:3000,http://localhost:3001,http://127.0.0.1:3000,http://127.0.0.1:3001')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+);
+
+function isExactAllowedUiOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  if (ALLOWED_UI_ORIGINS.has(origin)) return true;
+  const envPort = Number(process.env.PORT);
+  if (Number.isInteger(envPort) && envPort > 0) {
+    if (origin === `http://127.0.0.1:${envPort}` || origin === `http://localhost:${envPort}`) {
+      return true;
+    }
+  }
+  const hostHeader = req.headers.host;
+  if (hostHeader && /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(hostHeader) && origin === `http://${hostHeader}`) {
+    return true;
+  }
+  return false;
+}
+
+function verifyBearerToken(authHeader) {
+  if (!authHeader || typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+    return false;
+  }
+  const provided = authHeader.slice(7).trim();
+  if (!provided) return false;
+  const expectedBuf = Buffer.from(SESSION_TOKEN, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  if (expectedBuf.length !== providedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+router.use((req, res, next) => {
+  if (IS_TEST_ENV && process.env.ENFORCE_AUTH_IN_TEST !== '1') {
+    return next();
+  }
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return next();
+  }
+  if (
+    req.path === '/auth/local' ||
+    req.path === '/auth/login' ||
+    req.path === '/auth/signup' ||
+    req.path === '/auth/logout'
+  ) {
+    return next();
+  }
+  if (!verifyBearerToken(req.headers.authorization)) {
+    return res.status(401).json({ error: 'Unauthorized: valid Bearer session token required.' });
+  }
+  return next();
+});
+
 // Stream state per pipeline stage
+const MAX_STREAM_LOGS = 500;
+const ALLOWED_STATUSES = new Set(['evaluated', 'applied', 'interview', 'offer', 'rejected', 'withdrawn', 'skipped']);
+const ALLOWED_SOURCES = new Set([
+  'greenhouse',
+  'lever',
+  'ashby',
+  'freehire',
+  'careers_page',
+  'wellfound',
+  'naukri',
+  'internshala',
+  'reach_linkedin',
+  'foundit',
+  'indeed'
+]);
+
 const pipelines = {
-  scan: { status: 'idle', phase: 'idle', logs: [], child: null, clients: new Set(), startedAt: null },
-  evaluate: { status: 'idle', phase: 'idle', logs: [], child: null, clients: new Set(), startedAt: null },
-  resume: { status: 'idle', phase: 'idle', logs: [], child: null, clients: new Set(), startedAt: null }
+  scan: { status: 'idle', phase: 'idle', logs: [], child: null, clients: new Set(), startedAt: null, cancelled: false },
+  evaluate: { status: 'idle', phase: 'idle', logs: [], child: null, clients: new Set(), startedAt: null, cancelled: false },
+  resume: { status: 'idle', phase: 'idle', logs: [], child: null, clients: new Set(), startedAt: null, cancelled: false }
 };
+
+function pushStreamLog(channel, message) {
+  const stream = pipelines[channel];
+  if (!stream) return;
+  stream.logs.push(message);
+  if (stream.logs.length > MAX_STREAM_LOGS) {
+    stream.logs.splice(0, stream.logs.length - MAX_STREAM_LOGS);
+  }
+}
+
+function killChildTree(child) {
+  if (!child || !child.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    } else {
+      child.kill('SIGTERM');
+    }
+  } catch {}
+}
 
 function broadcastStream(channel, payload) {
   const stream = pipelines[channel];
@@ -87,9 +196,7 @@ function readJsonSafe(filePath, fallback = []) {
 function writeJsonAtomic(filePath, data) {
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  const tempFile = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-  fs.writeFileSync(tempFile, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tempFile, filePath);
+  writeJsonFileAtomic(filePath, data, { lock: false });
 }
 
 function parseEnvSafe() {
@@ -114,10 +221,11 @@ function saveEnvKeys(updates = {}) {
   const existing = parseEnvSafe();
   const merged = { ...existing };
   for (const [k, v] of Object.entries(updates)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(k))) continue;
     if (v === null) {
       delete merged[k];
     } else if (v !== undefined) {
-      merged[k] = String(v);
+      merged[k] = String(v).replace(/[\r\n\0]+/g, '').trim();
     }
   }
   const lines = Object.entries(merged).map(([k, v]) => `${k}=${v}`);
@@ -127,7 +235,7 @@ function saveEnvKeys(updates = {}) {
 function maskKey(key) {
   const clean = String(key || '').trim();
   if (!clean) return '';
-  if (clean.length <= 8) return '••••••••';
+  if (clean.length <= 10) return '••••••••';
   return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
 }
 
@@ -169,35 +277,177 @@ function normalizeApplicationRecord(app) {
     ...app,
     resume_pdf: normalizePortableFileUrl(app.resume_pdf) || app.resume_pdf || null,
     resume_html: normalizePortableFileUrl(app.resume_html) || app.resume_html || null,
-    report_file: normalizePortableFileUrl(app.report_file) || app.report_file || null
+    report_file: normalizePortableFileUrl(app.report_file) || app.report_file || null,
+    interview_prep_file: normalizePortableFileUrl(app.interview_prep_file) || app.interview_prep_file || null
   };
 }
 
-function syncApplicationUpdatesToSqlite(updatedApps) {
-  if (!fs.existsSync(dbFile)) return;
-  try {
-    const db = new Database(dbFile, { timeout: 5000 });
-    const updateStmt = db.prepare(
-      'UPDATE applications SET status = ?, updated_at = ?, raw_data = ? WHERE id = ?'
+function ensureWorkspaceSqliteSchema(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS scan_results (
+      url TEXT PRIMARY KEY,
+      job_key TEXT,
+      company TEXT,
+      role TEXT,
+      location TEXT,
+      grade TEXT,
+      score REAL,
+      source TEXT,
+      status TEXT,
+      eval_attempts INTEGER DEFAULT 0,
+      created_at INTEGER,
+      updated_at INTEGER,
+      raw_data TEXT
     );
+    CREATE INDEX IF NOT EXISTS idx_scan_company ON scan_results(company);
+    CREATE INDEX IF NOT EXISTS idx_scan_grade ON scan_results(grade);
+    CREATE INDEX IF NOT EXISTS idx_scan_created ON scan_results(created_at);
+    CREATE INDEX IF NOT EXISTS idx_scan_status ON scan_results(status);
+
+    CREATE TABLE IF NOT EXISTS applications (
+      id TEXT PRIMARY KEY,
+      company TEXT,
+      role TEXT,
+      location TEXT,
+      grade TEXT,
+      score REAL,
+      status TEXT,
+      url TEXT,
+      created_at INTEGER,
+      updated_at INTEGER,
+      raw_data TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_apps_company ON applications(company);
+    CREATE INDEX IF NOT EXISTS idx_apps_grade ON applications(grade);
+    CREATE INDEX IF NOT EXISTS idx_apps_created ON applications(created_at);
+    CREATE INDEX IF NOT EXISTS idx_apps_status ON applications(status);
+  `);
+}
+
+function syncApplicationUpdatesToSqlite(updatedApps, { reconcile = false } = {}) {
+  if (!Array.isArray(updatedApps)) return;
+  if (!reconcile && updatedApps.length === 0) return;
+  let db = null;
+  try {
+    ensureWorkspaceDirs();
+    db = new Database(dbFile, { timeout: 10000 });
+    db.pragma('journal_mode = WAL');
+    db.pragma('busy_timeout = 10000');
+    ensureWorkspaceSqliteSchema(db);
+    const upsertStmt = db.prepare(`
+      INSERT OR REPLACE INTO applications (
+        id, company, role, location, grade, score, status, url, created_at, updated_at, raw_data
+      ) VALUES (
+        @id, @company, @role, @location, @grade, @score, @status, @url, @created_at, @updated_at, @raw_data
+      )
+    `);
+    const deleteStmt = db.prepare('DELETE FROM applications WHERE id = ?');
     const tx = db.transaction((apps) => {
       const now = Date.now();
+      const keepIds = new Set();
       for (const app of apps) {
-        updateStmt.run(app.status || 'evaluated', now, JSON.stringify(app), String(app.id));
+        if (!app || !app.id) continue;
+        const idStr = String(app.id);
+        keepIds.add(idStr);
+        upsertStmt.run({
+          id: idStr,
+          company: app.company || '',
+          role: app.role || '',
+          location: app.location || '',
+          grade: app.grade || null,
+          score: typeof app.score === 'number' ? app.score : null,
+          status: app.status || 'evaluated',
+          url: app.url || app.apply_url || '',
+          created_at: Number(app.created_at) || Date.parse(app.evaluated_at || app.timestamp || '') || now,
+          updated_at: now,
+          raw_data: JSON.stringify(app)
+        });
+      }
+      if (reconcile) {
+        const existingRows = db.prepare('SELECT id FROM applications').all();
+        for (const row of existingRows) {
+          if (!keepIds.has(String(row.id))) {
+            deleteStmt.run(row.id);
+          }
+        }
       }
     });
     tx(updatedApps);
-    db.close();
-  } catch {}
+  } catch (err) {
+    console.warn('syncApplicationUpdatesToSqlite failed:', err.message);
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
+}
+
+function syncScanResultsToSqlite(scanItems) {
+  if (!Array.isArray(scanItems) || scanItems.length === 0) return;
+  let db = null;
+  try {
+    ensureWorkspaceDirs();
+    db = new Database(dbFile, { timeout: 10000 });
+    db.pragma('journal_mode = WAL');
+    db.pragma('busy_timeout = 10000');
+    ensureWorkspaceSqliteSchema(db);
+    const upsertStmt = db.prepare(`
+      INSERT OR REPLACE INTO scan_results (
+        url, job_key, company, role, location, grade, score, source, status,
+        eval_attempts, created_at, updated_at, raw_data
+      ) VALUES (
+        @url, @job_key, @company, @role, @location, @grade, @score, @source, @status,
+        @eval_attempts, @created_at, @updated_at, @raw_data
+      )
+    `);
+    const tx = db.transaction((items) => {
+      const now = Date.now();
+      for (const item of items) {
+        if (!item || (!item.url && !item.link)) continue;
+        const url = item.url || item.link;
+        upsertStmt.run({
+          url,
+          job_key: jobKey(item),
+          company: item.company || '',
+          role: item.role || item.title || '',
+          location: item.location || '',
+          grade: item.grade || null,
+          score: typeof item.score === 'number' ? item.score : null,
+          source: item.source || '',
+          status: item.status || 'new',
+          eval_attempts: Number(item.eval_attempts) || 0,
+          created_at: Number(item.scanned_at || item.created_at) || now,
+          updated_at: now,
+          raw_data: JSON.stringify(item)
+        });
+      }
+    });
+    tx(scanItems);
+  } catch (err) {
+    console.warn('syncScanResultsToSqlite failed:', err.message);
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
 }
 
 function deleteApplicationFromSqlite(id) {
   if (!fs.existsSync(dbFile)) return;
+  let db = null;
   try {
-    const db = new Database(dbFile, { timeout: 5000 });
+    db = new Database(dbFile, { timeout: 10000 });
+    db.pragma('journal_mode = WAL');
+    db.pragma('busy_timeout = 10000');
+    ensureWorkspaceSqliteSchema(db);
     db.prepare('DELETE FROM applications WHERE id = ?').run(String(id));
-    db.close();
-  } catch {}
+  } catch (err) {
+    console.warn('deleteApplicationFromSqlite failed:', err.message);
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
 }
 
 function loadAppsFromWorkspace() {
@@ -219,8 +469,8 @@ function buildConfigPayload() {
 
   const rawKey = (env.GEMINI_API_KEY || '').trim();
   const rawGroqKey = (env.GROQ_API_KEY || '').trim();
-  const hasKey = Boolean(rawKey && !rawKey.includes('YOUR_GEMINI_API_KEY'));
-  const hasGroqKey = Boolean(rawGroqKey);
+  const hasKey = Boolean(rawKey && !/YOUR_GEMINI_API_KEY/i.test(rawKey));
+  const hasGroqKey = Boolean(rawGroqKey && !/YOUR_GROQ_API_KEY/i.test(rawGroqKey));
   const hasCv = Boolean(cvContent && !isPlaceholderCv(cvContent));
   const cvWords = cvContent.trim() ? cvContent.trim().split(/\s+/).filter(Boolean).length : 0;
 
@@ -231,6 +481,8 @@ function buildConfigPayload() {
     expected_ctc_lpa: localConfig.expected_ctc_lpa ?? STARTER_DEFAULTS.expected_ctc_lpa,
     gemini_model: env.GEMINI_MODEL || localConfig.gemini_model || baseDefaults.gemini_model || STARTER_DEFAULTS.gemini_model,
     groq_model: env.GROQ_MODEL || localConfig.groq_model || baseDefaults.groq_model || STARTER_DEFAULTS.groq_model,
+    groq_prescreen_enabled: localConfig.groq_prescreen_enabled ?? (env.GROQ_PRESCREEN_ENABLED !== undefined ? env.GROQ_PRESCREEN_ENABLED !== 'false' : STARTER_DEFAULTS.groq_prescreen_enabled),
+    allow_groq_scoring_fallback: localConfig.allow_groq_scoring_fallback ?? (env.ALLOW_GROQ_SCORING_FALLBACK !== undefined ? env.ALLOW_GROQ_SCORING_FALLBACK === 'true' : STARTER_DEFAULTS.allow_groq_scoring_fallback),
     target_roles: Array.isArray(localConfig.target_roles)
       ? localConfig.target_roles
       : STARTER_DEFAULTS.target_roles,
@@ -264,6 +516,7 @@ function getIsolatedChildEnv(extra = {}) {
     ...process.env,
     ELECTRON_RUN_AS_NODE: '1',
     JOBSTRIDER_ISOLATED: '1',
+    JOBSTRIDER_TEST_WORKSPACE: workspaceRoot,
     JOBSTRIDER_DATA_DIR: dataDir,
     JOB_OPS_DATA_DIR: dataDir,
     JOBSTRIDER_CV_FILE: cvFile,
@@ -275,6 +528,8 @@ function getIsolatedChildEnv(extra = {}) {
     GROQ_API_KEY: env.GROQ_API_KEY || '',
     GEMINI_MODEL: env.GEMINI_MODEL || STARTER_DEFAULTS.gemini_model,
     GROQ_MODEL: env.GROQ_MODEL || STARTER_DEFAULTS.groq_model,
+    GROQ_PRESCREEN_ENABLED: String(readJsonSafe(configFile, {}).groq_prescreen_enabled ?? true),
+    ALLOW_GROQ_SCORING_FALLBACK: String(Boolean(readJsonSafe(configFile, {}).allow_groq_scoring_fallback)),
     CI: '1',
     FORCE_COLOR: '0',
     ...extra
@@ -326,6 +581,12 @@ function friendlyLogError(rawError) {
   if (/API_KEY_INVALID|API key not valid/i.test(msg)) {
     return 'Your Google Gemini API key looks invalid. Please double-check and paste a fresh key from Google AI Studio.';
   }
+  if (/groq/i.test(msg) && /invalid api key|unauthorized|401|403/i.test(msg)) {
+    return 'Your Groq API key looks invalid. Please double-check your Groq key in Settings.';
+  }
+  if (/groq/i.test(msg) && /quota|429|rate.?limit/i.test(msg)) {
+    return 'Groq rate or quota limit reached for now. Please wait a minute or try again later.';
+  }
   if (/quota|429|RESOURCE_EXHAUSTED/i.test(msg)) {
     return 'Google Gemini free quota limit reached for now. Please wait a minute or try again later.';
   }
@@ -348,7 +609,10 @@ router.get('/auth/session', (_req, res) => {
   });
 });
 
-router.post('/auth/local', (_req, res) => {
+router.post('/auth/local', (req, res) => {
+  if (!isExactAllowedUiOrigin(req)) {
+    return res.status(403).json({ error: 'Origin not allowed for local token issuance.' });
+  }
   const cfg = buildConfigPayload();
   res.json({
     user: {
@@ -357,21 +621,27 @@ router.post('/auth/local', (_req, res) => {
       email: 'local@jobstrider.app',
       experienceLevel: cfg.experience_level
     },
-    token: 'jobstrider-local-operator-token'
+    token: SESSION_TOKEN
   });
 });
 
-router.post('/auth/login', (_req, res) => {
+router.post('/auth/login', (req, res) => {
+  if (!isExactAllowedUiOrigin(req)) {
+    return res.status(403).json({ error: 'Origin not allowed for local token issuance.' });
+  }
   res.json({
     user: { id: 1, name: 'Job Seeker', email: 'local@jobstrider.app' },
-    token: 'jobstrider-local-operator-token'
+    token: SESSION_TOKEN
   });
 });
 
-router.post('/auth/signup', (_req, res) => {
+router.post('/auth/signup', (req, res) => {
+  if (!isExactAllowedUiOrigin(req)) {
+    return res.status(403).json({ error: 'Origin not allowed for local token issuance.' });
+  }
   res.json({
     user: { id: 1, name: 'Job Seeker', email: 'local@jobstrider.app' },
-    token: 'jobstrider-local-operator-token'
+    token: SESSION_TOKEN
   });
 });
 
@@ -403,9 +673,22 @@ router.post('/config/test-key', async (req, res) => {
     }
     const genAI = new GoogleGenerativeAI(key);
     const model = genAI.getGenerativeModel({ model: modelName });
-    const result = await model.generateContent('Reply with OK.');
-    const text = result?.response?.text() || 'OK';
-    res.json({ ok: true, model: modelName, sample: text.trim() });
+    try {
+      const result = await model.generateContent('Reply with OK.');
+      const text = result?.response?.text() || 'OK';
+      return res.json({ ok: true, model: modelName, sample: text.trim() });
+    } catch (rawErr) {
+      const err = normalizeGeminiError(rawErr);
+      if (err.kind === 'quota_day' || err.kind === 'rate_minute') {
+        return res.json({
+          ok: true,
+          model: modelName,
+          sample: 'OK (quota-limited)',
+          quotaLimited: true
+        });
+      }
+      throw rawErr;
+    }
   } catch (err) {
     res.status(400).json({ ok: false, error: friendlyLogError(err.message) });
   }
@@ -414,17 +697,75 @@ router.post('/config/test-key', async (req, res) => {
 router.post('/config/update-key', (req, res) => {
   try {
     const { key, gemini_api_key, model, gemini_model, groq_api_key, groq_model } = req.body || {};
-    const effectiveKey = (key ?? gemini_api_key ?? '').trim();
-    if (!effectiveKey) {
-      return res.status(400).json({ error: 'API key cannot be empty.' });
+    const rawCandidate = key ?? gemini_api_key;
+    if (typeof rawCandidate !== 'string' || !rawCandidate.trim()) {
+      return res.status(400).json({ error: 'API key must be a non-empty string.' });
+    }
+    if (/[\r\n\0]/.test(rawCandidate)) {
+      return res.status(400).json({ error: 'API key cannot contain newline or control characters.' });
+    }
+    const effectiveKey = rawCandidate.trim();
+    if (!effectiveKey || /YOUR_GEMINI_API_KEY/i.test(effectiveKey)) {
+      return res.status(400).json({ error: 'Please paste a real Google Gemini API key.' });
     }
     const updates = { GEMINI_API_KEY: effectiveKey };
-    const effectiveModel = (model || gemini_model || '').trim();
+    const effectiveModel = typeof (model || gemini_model) === 'string' ? (model || gemini_model).trim() : '';
     if (effectiveModel) updates.GEMINI_MODEL = effectiveModel;
-    if (groq_api_key !== undefined) updates.GROQ_API_KEY = String(groq_api_key).trim();
-    if (groq_model) updates.GROQ_MODEL = String(groq_model).trim();
+    if (typeof groq_api_key === 'string') updates.GROQ_API_KEY = groq_api_key.replace(/[\r\n\0]+/g, '').trim();
+    if (typeof groq_model === 'string' && groq_model.trim()) updates.GROQ_MODEL = groq_model.trim();
     saveEnvKeys(updates);
     res.json({ ok: true, message: 'AI key saved and ready.', config: buildConfigPayload() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/config/test-groq-key', async (req, res) => {
+  try {
+    const { api_key } = req.body || {};
+    const env = parseEnvSafe();
+    const key = (api_key || env.GROQ_API_KEY || '').trim();
+    if (!key || /YOUR_GROQ_API_KEY/i.test(key)) {
+      return res.status(400).json({ ok: false, error: 'Please paste a Groq API key to test.' });
+    }
+    const resp = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${key}` }
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      return res.status(400).json({ ok: false, error: friendlyLogError(errText || `Groq auth failed (${resp.status})`) });
+    }
+    const payload = await resp.json();
+    const models = (payload?.data || [])
+      .map((m) => m.id)
+      .filter((id) => id && !/whisper|guard|tts/i.test(id))
+      .slice(0, 12);
+    res.json({ ok: true, models });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: friendlyLogError(err.message) });
+  }
+});
+
+router.post('/config/update-groq-key', (req, res) => {
+  try {
+    const { api_key, groq_api_key, groq_model } = req.body || {};
+    const rawCandidate = api_key ?? groq_api_key;
+    if (typeof rawCandidate !== 'string' || !rawCandidate.trim()) {
+      return res.status(400).json({ error: 'Groq API key must be a non-empty string.' });
+    }
+    if (/[\r\n\0]/.test(rawCandidate)) {
+      return res.status(400).json({ error: 'API key cannot contain newline or control characters.' });
+    }
+    const effectiveKey = rawCandidate.trim();
+    if (!effectiveKey || /YOUR_GROQ_API_KEY/i.test(effectiveKey)) {
+      return res.status(400).json({ error: 'Please paste a real Groq API key.' });
+    }
+    const updates = { GROQ_API_KEY: effectiveKey };
+    if (typeof groq_model === 'string' && groq_model.trim()) {
+      updates.GROQ_MODEL = groq_model.trim();
+    }
+    saveEnvKeys(updates);
+    res.json({ ok: true, message: 'Groq key saved and ready.', config: buildConfigPayload() });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -441,7 +782,10 @@ router.post('/config', (req, res) => {
       gemini_model,
       groq_api_key,
       groq_model,
+      groq_prescreen_enabled,
+      allow_groq_scoring_fallback,
       clear_gemini_key,
+      clear_groq_key,
       target_roles,
       target_locations,
       disabled_sources,
@@ -451,42 +795,79 @@ router.post('/config', (req, res) => {
     const envUpdates = {};
     if (clear_gemini_key) {
       envUpdates.GEMINI_API_KEY = null;
-    } else if (gemini_api_key !== undefined && String(gemini_api_key).trim()) {
-      envUpdates.GEMINI_API_KEY = String(gemini_api_key).trim();
+    } else if (typeof gemini_api_key === 'string' && gemini_api_key.trim()) {
+      if (/[\r\n\0]/.test(gemini_api_key)) {
+        return res.status(400).json({ ok: false, error: 'API key cannot contain newline or control characters.' });
+      }
+      const cleanedKey = gemini_api_key.trim();
+      if (/YOUR_GEMINI_API_KEY/i.test(cleanedKey)) {
+        return res.status(400).json({ ok: false, error: 'Please paste a real Google Gemini API key.' });
+      }
+      envUpdates.GEMINI_API_KEY = cleanedKey;
     }
-    if (gemini_model) envUpdates.GEMINI_MODEL = String(gemini_model).trim();
-    if (groq_api_key !== undefined && String(groq_api_key).trim()) {
-      envUpdates.GROQ_API_KEY = String(groq_api_key).trim();
+    if (typeof gemini_model === 'string' && gemini_model.trim()) envUpdates.GEMINI_MODEL = gemini_model.trim();
+    if (clear_groq_key) {
+      envUpdates.GROQ_API_KEY = null;
+    } else if (typeof groq_api_key === 'string' && groq_api_key.trim()) {
+      if (/[\r\n\0]/.test(groq_api_key)) {
+        return res.status(400).json({ ok: false, error: 'Groq API key cannot contain newline or control characters.' });
+      }
+      envUpdates.GROQ_API_KEY = groq_api_key.replace(/[\r\n\0]+/g, '').trim();
     }
-    if (groq_model) envUpdates.GROQ_MODEL = String(groq_model).trim();
+    if (typeof groq_model === 'string' && groq_model.trim()) envUpdates.GROQ_MODEL = groq_model.trim();
     if (Object.keys(envUpdates).length > 0) {
       saveEnvKeys(envUpdates);
     }
 
     const currentConfig = readJsonSafe(configFile, {});
-    const resolvedLevel = experience_level ?? currentConfig.experience_level ?? STARTER_DEFAULTS.experience_level;
+    const resolvedLevel = typeof experience_level === 'string'
+      ? experience_level
+      : (currentConfig.experience_level ?? STARTER_DEFAULTS.experience_level);
+    const parsedExpYears = Number(experience_years);
+    const cleanStringList = (arr) =>
+      arr
+        .filter((item) => typeof item === 'string')
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0 && item.length <= 100);
+
+    let cleanSalary = undefined;
+    if (expected_ctc_lpa !== undefined && expected_ctc_lpa !== null) {
+      const rawSalary = String(expected_ctc_lpa).trim();
+      if (rawSalary === '') {
+        cleanSalary = '';
+      } else {
+        const numSalary = Number(rawSalary);
+        if (Number.isFinite(numSalary) && numSalary < 0) {
+          return res.status(400).json({ ok: false, error: 'Expected CTC (LPA) cannot be negative.' });
+        }
+        cleanSalary = rawSalary;
+      }
+    }
+
     const newConfig = {
       ...STARTER_DEFAULTS,
       ...currentConfig,
-      ...(name !== undefined ? { name: String(name).trim() } : {}),
-      ...(experience_level !== undefined ? { experience_level: resolvedLevel } : {}),
+      ...(typeof name === 'string' ? { name: name.trim().slice(0, 120) } : {}),
+      ...(typeof experience_level === 'string' ? { experience_level: resolvedLevel } : {}),
       ...(experience_years !== undefined
-        ? { experience_years: Number(experience_years) || 0 }
+        ? { experience_years: Number.isFinite(parsedExpYears) ? Math.max(0, parsedExpYears) : mapExperienceYears(resolvedLevel) }
         : experience_level !== undefined
           ? { experience_years: mapExperienceYears(resolvedLevel) }
           : {}),
-      ...(expected_ctc_lpa !== undefined ? { expected_ctc_lpa: String(expected_ctc_lpa).trim() } : {}),
-      ...(gemini_model ? { gemini_model: String(gemini_model).trim() } : {}),
-      ...(groq_model ? { groq_model: String(groq_model).trim() } : {}),
-      ...(Array.isArray(target_roles) ? { target_roles } : {}),
-      ...(Array.isArray(target_locations) ? { target_locations } : {}),
-      ...(Array.isArray(disabled_sources) ? { disabled_sources } : {})
+      ...(cleanSalary !== undefined ? { expected_ctc_lpa: cleanSalary } : {}),
+      ...(typeof gemini_model === 'string' && gemini_model.trim() ? { gemini_model: gemini_model.trim() } : {}),
+      ...(typeof groq_model === 'string' && groq_model.trim() ? { groq_model: groq_model.trim() } : {}),
+      ...(typeof groq_prescreen_enabled === 'boolean' ? { groq_prescreen_enabled } : {}),
+      ...(typeof allow_groq_scoring_fallback === 'boolean' ? { allow_groq_scoring_fallback } : {}),
+      ...(Array.isArray(target_roles) ? { target_roles: cleanStringList(target_roles) } : {}),
+      ...(Array.isArray(target_locations) ? { target_locations: cleanStringList(target_locations) } : {}),
+      ...(Array.isArray(disabled_sources) ? { disabled_sources: cleanStringList(disabled_sources) } : {})
     };
     writeJsonAtomic(configFile, newConfig);
 
-    if (cv_content !== undefined) {
+    if (typeof cv_content === 'string') {
       ensureWorkspaceDirs();
-      fs.writeFileSync(cvFile, String(cv_content), 'utf8');
+      fs.writeFileSync(cvFile, cv_content, 'utf8');
     }
 
     res.json({ ok: true, message: 'Preferences saved.', config: buildConfigPayload() });
@@ -501,7 +882,14 @@ router.post('/config/cv-pdf', async (req, res) => {
     if (!pdfBuffer || !Buffer.isBuffer(pdfBuffer) || pdfBuffer.length === 0) {
       return res.status(400).json({ error: 'Please select a valid PDF file.' });
     }
-    const extractedText = await extractPdfText(pdfBuffer);
+    let extractedText = '';
+    try {
+      extractedText = await extractPdfText(pdfBuffer);
+    } catch (parseErr) {
+      return res.status(400).json({
+        error: parseErr?.message || 'Invalid or corrupted PDF file.'
+      });
+    }
     if (!extractedText || extractedText.length < 40) {
       return res.status(400).json({
         error: 'Could not read enough text from this PDF (it may be a scanned image). Try pasting your resume text instead.'
@@ -513,6 +901,9 @@ router.post('/config/cv-pdf', async (req, res) => {
     res.json({
       ok: true,
       charCount: extractedText.length,
+      warning: extractedText.length < 200
+        ? 'Extracted resume text is short (<200 characters). Add more details in Edit Resume so AI scoring works reliably.'
+        : null,
       cv_content: extractedText,
       config
     });
@@ -529,54 +920,86 @@ router.get('/applications', (_req, res) => {
 router.patch('/applications/:id', (req, res) => {
   const { id } = req.params;
   const { status } = req.body || {};
-  const items = readJsonSafe(appsFile, []);
-  let found = null;
-  const updated = items.map((app) => {
-    if (String(app.id) === String(id)) {
-      found = { ...app, status: status || app.status, updated_at: new Date().toISOString() };
-      return found;
-    }
-    return app;
-  });
-  if (found) {
+  if (status !== undefined && (typeof status !== 'string' || !ALLOWED_STATUSES.has(status))) {
+    return res.status(400).json({ error: `Invalid status. Allowed: ${Array.from(ALLOWED_STATUSES).join(', ')}` });
+  }
+  const result = withFileLockSync(appsFile, () => {
+    const items = readJsonSafe(appsFile, []);
+    let found = null;
+    const nowIso = new Date().toISOString();
+    const updated = items.map((app) => {
+      if (String(app.id) === String(id)) {
+        const nextStatus = status || app.status;
+        const shouldSetAppliedAt =
+          nextStatus === 'applied' && (app.status !== 'applied' || !app.applied_at);
+        found = {
+          ...app,
+          status: nextStatus,
+          ...(shouldSetAppliedAt ? { applied_at: nowIso } : {}),
+          updated_at: nowIso
+        };
+        return found;
+      }
+      return app;
+    });
+    if (!found) return null;
     writeJsonAtomic(appsFile, updated);
     syncApplicationUpdatesToSqlite([found]);
-    return res.json(normalizeApplicationRecord(found));
-  }
+    return normalizeApplicationRecord(found);
+  });
+  if (result) return res.json(result);
   return res.status(404).json({ error: 'Application not found' });
 });
 
 router.patch('/applications', (req, res) => {
   const { ids = [], status = 'applied' } = req.body || {};
+  if (typeof status !== 'string' || !ALLOWED_STATUSES.has(status)) {
+    return res.status(400).json({ error: `Invalid status. Allowed: ${Array.from(ALLOWED_STATUSES).join(', ')}` });
+  }
   if (!Array.isArray(ids) || ids.length === 0) {
-    return res.json({ ok: true, applications: loadAppsFromWorkspace() });
+    return res.json({ ok: true, updatedCount: 0, applications: loadAppsFromWorkspace() });
   }
   const idSet = new Set(ids.map(String));
-  const items = readJsonSafe(appsFile, []);
-  const changed = [];
-  const updated = items.map((app) => {
-    if (idSet.has(String(app.id))) {
-      const next = { ...app, status, updated_at: new Date().toISOString() };
-      changed.push(next);
-      return next;
-    }
-    return app;
+  const payload = withFileLockSync(appsFile, () => {
+    const items = readJsonSafe(appsFile, []);
+    const changed = [];
+    const nowIso = new Date().toISOString();
+    const updated = items.map((app) => {
+      if (idSet.has(String(app.id))) {
+        const shouldSetAppliedAt =
+          status === 'applied' && (app.status !== 'applied' || !app.applied_at);
+        const next = {
+          ...app,
+          status,
+          ...(shouldSetAppliedAt ? { applied_at: nowIso } : {}),
+          updated_at: nowIso
+        };
+        changed.push(next);
+        return next;
+      }
+      return app;
+    });
+    writeJsonAtomic(appsFile, updated);
+    if (changed.length) syncApplicationUpdatesToSqlite(changed);
+    return { ok: true, updatedCount: changed.length, applications: updated.map(normalizeApplicationRecord) };
   });
-  writeJsonAtomic(appsFile, updated);
-  if (changed.length) syncApplicationUpdatesToSqlite(changed);
-  res.json({ ok: true, updatedCount: changed.length, applications: updated.map(normalizeApplicationRecord) });
+  res.json(payload);
 });
 
 router.delete('/applications/:id', (req, res) => {
   const { id } = req.params;
-  const items = readJsonSafe(appsFile, []);
-  const next = items.filter((app) => String(app.id) !== String(id));
-  if (next.length === items.length) {
+  const result = withFileLockSync(appsFile, () => {
+    const items = readJsonSafe(appsFile, []);
+    const next = items.filter((app) => String(app.id) !== String(id));
+    if (next.length === items.length) return null;
+    writeJsonAtomic(appsFile, next);
+    deleteApplicationFromSqlite(id);
+    return next.map(normalizeApplicationRecord);
+  });
+  if (!result) {
     return res.status(404).json({ error: 'Application not found' });
   }
-  writeJsonAtomic(appsFile, next);
-  deleteApplicationFromSqlite(id);
-  res.json({ ok: true, applications: next.map(normalizeApplicationRecord) });
+  res.json({ ok: true, applications: result });
 });
 
 // ATS Report Audit Endpoint
@@ -592,11 +1015,20 @@ router.get('/applications/:id/ats-report', async (req, res) => {
 
   if (app.resume_pdf) {
     try {
-      const rel = String(app.resume_pdf).replace(/^\/files\//, '');
-      const inWorkspace = path.resolve(workspaceRoot, rel);
-      const inRepo = path.resolve(repoRoot, rel);
-      const pdfLocalPath = fs.existsSync(inWorkspace) ? inWorkspace : inRepo;
-      if (fs.existsSync(pdfLocalPath)) {
+      const rel = String(app.resume_pdf).replace(/^\/+/, '').replace(/^files\//, '');
+      const allowedOutputRoot = path.resolve(workspaceRoot, 'output');
+      const allowedRootNorm = allowedOutputRoot.endsWith(path.sep) ? allowedOutputRoot : allowedOutputRoot + path.sep;
+      const candidatePath = path.resolve(workspaceRoot, rel);
+      if (!candidatePath.startsWith(allowedRootNorm)) {
+        return res.status(403).json({ error: 'Access denied: resume path outside workspace output.' });
+      }
+      if (fs.existsSync(candidatePath)) {
+        const realOutputRoot = fs.realpathSync(allowedOutputRoot);
+        const realOutputNorm = realOutputRoot.endsWith(path.sep) ? realOutputRoot : realOutputRoot + path.sep;
+        const pdfLocalPath = fs.realpathSync(candidatePath);
+        if (!pdfLocalPath.startsWith(realOutputNorm)) {
+          return res.status(403).json({ error: 'Access denied: resume path outside workspace output.' });
+        }
         const config = readJsonSafe(configFile, {});
         const audit = await verifyPdfAts(pdfLocalPath, {
           jobDescription: app.content || '',
@@ -613,34 +1045,63 @@ router.get('/applications/:id/ats-report', async (req, res) => {
 });
 
 // Interview Prep Dossier Endpoints
-router.post('/applications/:id/interview-prep', async (req, res) => {
+router.post('/applications/:id/interview-prep', (req, res) => {
   const { id } = req.params;
   const items = readJsonSafe(appsFile, []);
   const app = items.find((a) => String(a.id) === String(id));
   if (!app) return res.status(404).json({ error: 'Application not found' });
 
-  const cvText = fs.existsSync(cvFile) ? fs.readFileSync(cvFile, 'utf8') : '';
-  const config = readJsonSafe(configFile, {});
-
-  try {
-    const prepData = await generateInterviewPrep(app, cvText, { config });
-    const markdown = renderInterviewPrepMarkdown(prepData, app, config.name || 'Candidate');
-
-    const prepDir = path.join(workspaceRoot, 'reports', 'interview-prep');
-    if (!fs.existsSync(prepDir)) fs.mkdirSync(prepDir, { recursive: true });
-    const stem = `${app.company || 'job'}_${app.role || 'prep'}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const filePath = path.join(prepDir, `${stem}.md`);
-    fs.writeFileSync(filePath, markdown, 'utf8');
-
-    app.interview_prep = prepData;
-    app.interview_prep_file = filePath;
-    writeJsonAtomic(appsFile, items);
-    syncApplicationUpdatesToSqlite([app]);
-
-    return res.json({ ok: true, prepData, markdown });
-  } catch (err) {
-    return res.status(500).json({ error: err.message });
+  const cfg = buildConfigPayload();
+  if (!cfg.has_cv) {
+    return res.status(400).json({ error: 'Please upload or paste your resume first.' });
   }
+  if (!cfg.has_key && !cfg.has_groq_key) {
+    return res.status(400).json({ error: 'Please connect an AI API key first.' });
+  }
+
+  const args = [
+    path.resolve(repoRoot, 'interview-prep.mjs'),
+    '--non-interactive',
+    '--json',
+    `--job-id=${String(id)}`
+  ];
+
+  const child = spawn(process.execPath, args, {
+    cwd: getExecutionCwd(),
+    env: getIsolatedChildEnv()
+  });
+
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => { stdout += d.toString(); });
+  child.stderr.on('data', (d) => { stderr += d.toString(); });
+
+  child.on('error', (err) => {
+    return res.status(500).json({ error: `Failed to generate interview prep: ${err.message}` });
+  });
+
+  child.on('close', (code) => {
+    const match = stdout.match(/INTERVIEW_PREP_JSON:(.+)/);
+    if (code === 0 && match) {
+      try {
+        const parsed = JSON.parse(match[1].trim());
+        const rawApps = readJsonSafe(appsFile, []);
+        const updatedApp = Array.isArray(rawApps)
+          ? rawApps.find((a) => String(a.id) === String(id))
+          : null;
+        if (updatedApp) {
+          syncApplicationUpdatesToSqlite([updatedApp]);
+        }
+        return res.json({
+          ok: true,
+          prepData: parsed.prepData,
+          markdown: parsed.markdown,
+          applications: loadAppsFromWorkspace()
+        });
+      } catch {}
+    }
+    return res.status(500).json({ error: friendlyLogError(stderr || stdout || 'Failed to generate interview prep.') });
+  });
 });
 
 router.get('/applications/:id/interview-prep', (req, res) => {
@@ -658,17 +1119,25 @@ router.get('/applications/:id/interview-prep', (req, res) => {
 // Outreach & Stale Applications Endpoints
 router.get('/ops/stale-applications', (_req, res) => {
   const items = readJsonSafe(appsFile, []);
+  const config = readJsonSafe(configFile, {});
+  const candidateName = (config.name || '').trim();
   const stale = findStaleApplications(items, 10);
+  const formatSubDate = (raw) => {
+    if (!raw) return 'recently';
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? String(raw) : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
   const enriched = stale.map((app) => ({
     ...normalizeApplicationRecord(app),
     suggestedFollowUpEmail: generateFollowUpEmail({
-      candidateName: 'Candidate',
+      candidateName,
       company: app.company,
       role: app.role,
-      submissionDate: app.applied_at || app.date_applied || 'recently',
+      submissionDate: formatSubDate(app.applied_at || app.date_applied || app.timestamp),
       keyStrength: (app.strengths || [])[0] || ''
     }),
     suggestedLinkedInNote: generateLinkedInNote({
+      candidateName,
       company: app.company,
       role: app.role
     })
@@ -683,7 +1152,7 @@ router.post('/applications/:id/outreach', (req, res) => {
   if (!app) return res.status(404).json({ error: 'Application not found' });
 
   const config = readJsonSafe(configFile, {});
-  const candidateName = config.name || 'Candidate';
+  const candidateName = (config.name || '').trim();
 
   const email = generateFollowUpEmail({
     candidateName,
@@ -714,6 +1183,16 @@ router.post('/applications/:id/outreach', (req, res) => {
 router.get('/scan-results', (_req, res) => {
   const results = readJsonSafe(scanFile, []);
   res.json(Array.isArray(results) ? results : []);
+});
+
+router.get('/scan/status', (_req, res) => {
+  const stream = pipelines.scan;
+  res.json({
+    status: stream.status,
+    phase: stream.phase,
+    mode: stream.mode || null,
+    logs: stream.logs
+  });
 });
 
 router.get('/scan/stream', (req, res) => {
@@ -754,13 +1233,20 @@ router.post('/scan', (req, res) => {
     });
   }
 
+  const safeSources = Array.isArray(sources)
+    ? sources.map((s) => String(s || '').trim().toLowerCase()).filter((s) => ALLOWED_SOURCES.has(s))
+    : [];
+  if (Array.isArray(sources) && sources.length > 0 && safeSources.length === 0) {
+    return res.status(400).json({ error: 'No valid job board sources were selected.' });
+  }
+
   const script = mode === 'autoflow' ? 'autoflow.mjs' : 'scanner.mjs';
   const args = [path.resolve(repoRoot, script), '--non-interactive', '--headless'];
-  if (Array.isArray(sources) && sources.length) {
-    args.push(`--sources=${sources.join(',')}`);
+  if (safeSources.length) {
+    args.push(`--sources=${safeSources.join(',')}`);
   }
   if (typeof keywords === 'string' && keywords.trim()) {
-    args.push(`--keywords=${keywords.trim()}`);
+    args.push(`--keywords=${keywords.replace(/[\r\n\0]+/g, ' ').trim()}`);
   }
   if (mode === 'autoflow') {
     args.push('--yes', `--limit=${Math.max(1, Math.min(30, Number(limit) || 12))}`);
@@ -769,6 +1255,8 @@ router.post('/scan', (req, res) => {
 
   stream.status = 'running';
   stream.phase = 'scanning';
+  stream.mode = mode;
+  stream.cancelled = false;
   stream.startedAt = Date.now();
   stream.logs = [
     mode === 'autoflow'
@@ -795,7 +1283,7 @@ router.post('/scan', (req, res) => {
       broadcastStream('scan', { type: 'phase', phase: 'tailoring' });
     }
     const formatted = isErr && !clean.startsWith('[') ? `[WARN] ${clean}` : clean;
-    stream.logs.push(formatted);
+    pushStreamLog('scan', formatted);
     broadcastStream('scan', { type: 'log', message: formatted });
   };
 
@@ -812,7 +1300,7 @@ router.post('/scan', (req, res) => {
     stream.status = 'idle';
     stream.phase = 'error';
     const errMsg = `Failed to start scanner process: ${err.message}`;
-    stream.logs.push(errMsg);
+    pushStreamLog('scan', errMsg);
     broadcastStream('scan', { type: 'log', message: errMsg });
     broadcastStream('scan', { type: 'error', message: errMsg });
     broadcastStream('scan', { type: 'status', status: 'idle', phase: 'error' });
@@ -821,6 +1309,11 @@ router.post('/scan', (req, res) => {
   child.on('close', (code) => {
     stream.child = null;
     stream.status = 'idle';
+    if (stream.cancelled) {
+      stream.phase = 'cancelled';
+      broadcastStream('scan', { type: 'status', status: 'idle', phase: 'cancelled' });
+      return;
+    }
     const scanResults = readJsonSafe(scanFile, []);
     const applications = loadAppsFromWorkspace();
     const activity = buildActivityFeed();
@@ -833,7 +1326,7 @@ router.post('/scan', (req, res) => {
         : okPartial
           ? `Search complete (some job boards didn't respond). Found ${scanResults.length} posting(s) and ${applications.length} scored match(es).`
           : `Job search ended with an issue (code ${code}). Open details to inspect.`;
-    stream.logs.push(finishMsg);
+    pushStreamLog('scan', finishMsg);
     broadcastStream('scan', { type: 'log', message: finishMsg });
     broadcastStream('scan', {
       type: 'complete',
@@ -853,12 +1346,11 @@ router.post('/scan', (req, res) => {
 router.post('/scan/stop', (_req, res) => {
   const stream = pipelines.scan;
   if (stream.child && stream.status === 'running') {
-    try {
-      stream.child.kill('SIGTERM');
-    } catch {}
+    stream.cancelled = true;
+    killChildTree(stream.child);
     stream.status = 'idle';
     stream.phase = 'cancelled';
-    stream.logs.push('Scan stopped by user.');
+    pushStreamLog('scan', 'Scan stopped by user.');
     broadcastStream('scan', { type: 'log', message: 'Scan stopped by user.' });
     broadcastStream('scan', { type: 'status', status: 'idle', phase: 'cancelled' });
   }
@@ -866,6 +1358,16 @@ router.post('/scan/stop', (_req, res) => {
 });
 
 // 5. Evaluate Single Job or Scanned Batch + Live SSE Stream
+router.get('/evaluate/status', (_req, res) => {
+  const stream = pipelines.evaluate;
+  res.json({
+    status: stream.status,
+    phase: stream.phase,
+    mode: stream.mode || null,
+    logs: stream.logs
+  });
+});
+
 router.get('/evaluate/stream', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
@@ -878,6 +1380,7 @@ router.get('/evaluate/stream', (req, res) => {
     `data: ${JSON.stringify({
       type: 'init',
       status: stream.status,
+      phase: stream.phase,
       logs: stream.logs
     })}\n\n`
   );
@@ -887,17 +1390,27 @@ router.get('/evaluate/stream', (req, res) => {
   });
 });
 
-function clearBreakerIfPresent() {
-  const breakerPath = path.join(dataDir, 'breaker.json');
-  try {
-    if (fs.existsSync(breakerPath)) {
-      writeJsonAtomic(breakerPath, { gemini: { until: 0, why: '' }, groq: { until: 0, why: '' } });
-    }
-  } catch {}
-}
+router.post('/evaluate/stop', (_req, res) => {
+  const stream = pipelines.evaluate;
+  if (stream.child && stream.status === 'running') {
+    stream.cancelled = true;
+    killChildTree(stream.child);
+    stream.status = 'idle';
+    stream.phase = 'cancelled';
+    pushStreamLog('evaluate', 'Evaluation stopped by user.');
+    broadcastStream('evaluate', { type: 'log', message: 'Evaluation stopped by user.' });
+    broadcastStream('evaluate', { type: 'status', status: 'idle', phase: 'cancelled' });
+  }
+  res.json({ ok: true });
+});
 
 router.post('/evaluate', async (req, res) => {
-  const { mode = 'single', jd = '', url = '', scanItem = null, limit = 10 } = req.body || {};
+  const stream = pipelines.evaluate;
+  if (stream.status === 'running') {
+    return res.status(409).json({ error: 'An AI job check is already running.' });
+  }
+
+  const { mode = 'single', jd = '', url = '', scanItem = null, limit = 10, retry_errors = false } = req.body || {};
   const cfg = buildConfigPayload();
 
   if (!cfg.has_cv) {
@@ -907,39 +1420,48 @@ router.post('/evaluate', async (req, res) => {
     return res.status(400).json({ error: 'Please connect your free Google Gemini key first to run AI matching.' });
   }
 
-  clearBreakerIfPresent();
-
-  const stream = pipelines.evaluate;
   stream.status = 'running';
+  stream.phase = 'evaluating';
+  stream.mode = mode;
+  stream.cancelled = false;
+  stream.startedAt = Date.now();
   stream.logs = [];
-  broadcastStream('evaluate', { type: 'status', status: 'running' });
+  broadcastStream('evaluate', { type: 'status', status: 'running', phase: 'evaluating' });
 
   // Batch-evaluate discovered scan results
   if (mode === 'scanned') {
-    const rawLimit = Number(limit);
-    const limitNum = limit === 'all' || !Number.isFinite(rawLimit) || rawLimit <= 0 ? 100 : Math.max(1, Math.min(100, rawLimit));
     const args = [
       path.resolve(repoRoot, 'scan-evaluate.mjs'),
       '--non-interactive',
-      '--mode=auto',
-      `--limit=${limitNum}`
+      '--mode=auto'
     ];
-    stream.logs.push('Evaluating top discovered jobs against your resume...');
+    if (limit !== 'all' && limit !== null) {
+      const rawLimit = Number(limit);
+      if (Number.isFinite(rawLimit) && rawLimit > 0) {
+        args.push(`--limit=${Math.floor(rawLimit)}`);
+      }
+    }
+    if (retry_errors === true || retry_errors === 'true') {
+      args.push('--retry-errors');
+    }
+    pushStreamLog('evaluate', 'Evaluating top discovered jobs against your resume...');
     broadcastStream('evaluate', { type: 'log', message: stream.logs[0] });
 
     const child = spawn(process.execPath, args, {
       cwd: getExecutionCwd(),
       env: getIsolatedChildEnv()
     });
+    stream.child = child;
 
     let stdout = '';
+    let responded = false;
     child.stdout.on('data', (d) => {
       const chunk = d.toString();
-      stdout += chunk;
+      if (stdout.length < 256 * 1024) stdout += chunk;
       for (const line of chunk.split(/\r?\n/)) {
         const clean = line.trim();
         if (clean) {
-          stream.logs.push(clean);
+          pushStreamLog('evaluate', clean);
           broadcastStream('evaluate', { type: 'log', message: clean });
         }
       }
@@ -948,27 +1470,44 @@ router.post('/evaluate', async (req, res) => {
       for (const line of d.toString().split(/\r?\n/)) {
         const clean = line.trim();
         if (clean) {
-          stream.logs.push(clean);
+          pushStreamLog('evaluate', clean);
           broadcastStream('evaluate', { type: 'log', message: clean });
         }
       }
     });
 
     child.on('error', (err) => {
+      stream.child = null;
       stream.status = 'idle';
+      stream.phase = 'error';
+      if (responded) return;
+      responded = true;
       const errMsg = `Failed to start batch evaluate process: ${err.message}`;
-      stream.logs.push(errMsg);
+      pushStreamLog('evaluate', errMsg);
       broadcastStream('evaluate', { type: 'log', message: errMsg });
       broadcastStream('evaluate', { type: 'error', message: errMsg });
+      broadcastStream('evaluate', { type: 'status', status: 'idle', phase: 'error' });
       return res.status(500).json({ error: errMsg });
     });
 
     child.on('close', (code) => {
+      stream.child = null;
       stream.status = 'idle';
-      const applications = loadAppsFromWorkspace();
+      if (responded) return;
+      responded = true;
+      if (stream.cancelled) {
+        stream.phase = 'cancelled';
+        broadcastStream('evaluate', { type: 'status', status: 'idle', phase: 'cancelled' });
+        return res.status(499).json({ ok: false, cancelled: true, error: 'Evaluation stopped by user.' });
+      }
+      const rawApps = readJsonSafe(appsFile, []);
       const scanResults = readJsonSafe(scanFile, []);
+      if (Array.isArray(rawApps)) syncApplicationUpdatesToSqlite(rawApps, { reconcile: true });
+      if (Array.isArray(scanResults)) syncScanResultsToSqlite(scanResults);
+      const applications = loadAppsFromWorkspace();
       if (code === 0 || code === 2) {
-        broadcastStream('evaluate', { type: 'status', status: 'success' });
+        stream.phase = 'done';
+        broadcastStream('evaluate', { type: 'status', status: 'success', phase: 'done' });
         return res.json({
           ok: true,
           code,
@@ -978,15 +1517,17 @@ router.post('/evaluate', async (req, res) => {
           message: code === 2 ? 'Quota limit reached after partial evaluation.' : 'Batch evaluation finished.'
         });
       }
+      stream.phase = 'error';
       broadcastStream('evaluate', { type: 'error', message: 'Batch evaluation failed.' });
+      broadcastStream('evaluate', { type: 'status', status: 'idle', phase: 'error' });
       return res.status(500).json({ error: friendlyLogError(stdout || 'Batch evaluation failed.') });
     });
     return;
   }
 
   // Single job evaluation (pasted JD or selected scan item)
-  let effectiveJd = String(jd || '').trim();
-  let effectiveUrl = String(url || '').trim();
+  let effectiveJd = typeof jd === 'string' ? jd.trim() : '';
+  let effectiveUrl = typeof url === 'string' ? url.trim() : '';
   if (scanItem && !effectiveJd) {
     effectiveJd = [
       `Company: ${scanItem.company || 'Company'}`,
@@ -998,33 +1539,66 @@ router.post('/evaluate', async (req, res) => {
     ]
       .filter(Boolean)
       .join('\n');
-    effectiveUrl = effectiveUrl || scanItem.url || '';
+    effectiveUrl = effectiveUrl || String(scanItem.url || '').trim();
   }
 
+  let urlBlockReason = '';
+  if (effectiveUrl) {
+    const urlCheck = await validateSafeUrl(effectiveUrl).catch((err) => ({
+      safe: false,
+      reason: err?.message || 'URL validation failed'
+    }));
+    if (!urlCheck.safe) {
+      urlBlockReason = urlCheck.reason || 'URL blocked by security guardrail';
+      const warnMsg = `[WARN] URL rejected (${urlBlockReason}): ${effectiveUrl}`;
+      pushStreamLog('evaluate', warnMsg);
+      broadcastStream('evaluate', { type: 'log', message: warnMsg });
+      effectiveUrl = '';
+    }
+  }
+
+  let deepReadError = '';
   // If JD is absent or too short, but a URL is provided, attempt deep retrieval via Agent Reach
   if (effectiveJd.length < 50 && effectiveUrl && /^https?:\/\//i.test(effectiveUrl)) {
     try {
       const readMsg = `Fetching full job posting via Agent Reach for ${effectiveUrl}...`;
-      stream.logs.push(readMsg);
+      pushStreamLog('evaluate', readMsg);
       broadcastStream('evaluate', { type: 'log', message: readMsg });
       const deepRead = await readJobWithAgentReach(effectiveUrl);
       if (deepRead.ok && deepRead.content && deepRead.content.length >= 50) {
         effectiveJd = `${deepRead.title ? `Title: ${deepRead.title}\n` : ''}${deepRead.content}`;
         const successMsg = `✔ Retrieved full job description (${effectiveJd.length} chars) via Agent Reach.`;
-        stream.logs.push(successMsg);
+        pushStreamLog('evaluate', successMsg);
         broadcastStream('evaluate', { type: 'log', message: successMsg });
+      } else {
+        deepReadError = deepRead?.error || 'Could not extract at least 50 characters from the job URL.';
+        const warnMsg = `[WARN] Agent Reach could not read URL: ${deepReadError}`;
+        pushStreamLog('evaluate', warnMsg);
+        broadcastStream('evaluate', { type: 'log', message: warnMsg });
       }
-    } catch {}
+    } catch (err) {
+      deepReadError = err?.message || 'Agent Reach lookup failed.';
+      const errMsg = `[WARN] Agent Reach error: ${deepReadError}`;
+      pushStreamLog('evaluate', errMsg);
+      broadcastStream('evaluate', { type: 'log', message: errMsg });
+    }
   }
 
   if (effectiveJd.length < 50) {
     stream.status = 'idle';
+    stream.phase = 'idle';
+    const detail = urlBlockReason
+      ? ` URL rejected (${urlBlockReason}).`
+      : deepReadError
+        ? ` Could not fetch job posting from URL (${deepReadError}).`
+        : '';
     return res.status(400).json({
-      error: 'Please paste the job description (at least 50 characters) so AI can evaluate it accurately.'
+      error: `Please paste the job description (at least 50 characters) so AI can evaluate it accurately.${detail}`
     });
   }
 
-  const tmpJdFile = path.join(dataDir, `.tmp-jd-${Date.now()}.txt`);
+  const uniqueSuffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const tmpJdFile = path.join(dataDir, `.tmp-jd-${uniqueSuffix}.txt`);
   fs.writeFileSync(tmpJdFile, effectiveJd, 'utf8');
 
   const args = [
@@ -1037,33 +1611,35 @@ router.post('/evaluate', async (req, res) => {
     args.push(`--url=${effectiveUrl}`);
   }
 
-  stream.logs.push('Reading your resume and analyzing job requirements with Gemini...');
+  pushStreamLog('evaluate', 'Reading your resume and analyzing job requirements with Gemini...');
   broadcastStream('evaluate', { type: 'log', message: stream.logs[0] });
 
   const child = spawn(process.execPath, args, {
     cwd: getExecutionCwd(),
     env: getIsolatedChildEnv()
   });
+  stream.child = child;
 
   let stdout = '';
   let stderr = '';
+  let responded = false;
   child.stdout.on('data', (d) => {
     const text = d.toString();
-    stdout += text;
+    if (stdout.length < 256 * 1024) stdout += text;
     for (const line of text.split(/\r?\n/)) {
       const clean = line.trim();
       if (!clean || clean.startsWith('EVAL_RESULT_JSON:')) continue;
-      stream.logs.push(clean);
+      pushStreamLog('evaluate', clean);
       broadcastStream('evaluate', { type: 'log', message: clean });
     }
   });
   child.stderr.on('data', (d) => {
     const text = d.toString();
-    stderr += text;
+    if (stderr.length < 128 * 1024) stderr += text;
     for (const line of text.split(/\r?\n/)) {
       const clean = line.trim();
       if (clean) {
-        stream.logs.push(clean);
+        pushStreamLog('evaluate', clean);
         broadcastStream('evaluate', { type: 'log', message: clean });
       }
     }
@@ -1071,11 +1647,16 @@ router.post('/evaluate', async (req, res) => {
 
   child.on('error', (err) => {
     try { fs.unlinkSync(tmpJdFile); } catch {}
+    stream.child = null;
     stream.status = 'idle';
+    stream.phase = 'error';
+    if (responded) return;
+    responded = true;
     const errMsg = `Failed to start evaluation process: ${err.message}`;
-    stream.logs.push(errMsg);
+    pushStreamLog('evaluate', errMsg);
     broadcastStream('evaluate', { type: 'log', message: errMsg });
     broadcastStream('evaluate', { type: 'error', message: errMsg });
+    broadcastStream('evaluate', { type: 'status', status: 'idle', phase: 'error' });
     return res.status(500).json({ error: errMsg });
   });
 
@@ -1083,42 +1664,66 @@ router.post('/evaluate', async (req, res) => {
     try {
       fs.unlinkSync(tmpJdFile);
     } catch {}
+    stream.child = null;
     stream.status = 'idle';
+    if (responded) return;
+    responded = true;
+    if (stream.cancelled) {
+      stream.phase = 'cancelled';
+      broadcastStream('evaluate', { type: 'status', status: 'idle', phase: 'cancelled' });
+      return res.status(499).json({ ok: false, cancelled: true, error: 'Evaluation stopped by user.' });
+    }
 
     const match = stdout.match(/EVAL_RESULT_JSON:(.+)/);
     if (code === 0 && match) {
       try {
-        const result = normalizeApplicationRecord(JSON.parse(match[1].trim()));
+        const rawResult = JSON.parse(match[1].trim());
+        const result = normalizeApplicationRecord(rawResult);
+        const rawApps = readJsonSafe(appsFile, []);
+        if (Array.isArray(rawApps)) {
+          syncApplicationUpdatesToSqlite(rawApps, { reconcile: true });
+        } else if (rawResult) {
+          syncApplicationUpdatesToSqlite([rawResult]);
+        }
         const applications = loadAppsFromWorkspace();
 
         // Also record grade and score directly on the scan item if it was from scanResults
-        const scanList = readJsonSafe(scanFile, []);
-        let scanUpdated = false;
-        for (const item of scanList) {
-          if (
-            (result.url && item.url === result.url) ||
-            (result.company && result.role &&
-              String(item.company || '').trim().toLowerCase() === String(result.company || '').trim().toLowerCase() &&
-              String(item.role || item.title || '').trim().toLowerCase() === String(result.role || '').trim().toLowerCase())
-          ) {
-            item.status = 'evaluated';
-            item.grade = result.grade;
-            item.score = result.score;
-            item.verdict = result.verdict;
-            scanUpdated = true;
+        withFileLockSync(scanFile, () => {
+          const scanList = readJsonSafe(scanFile, []);
+          let scanUpdated = false;
+          for (const item of scanList) {
+            if (
+              (result.url && item.url === result.url) ||
+              (result.company && result.role &&
+                String(item.company || '').trim().toLowerCase() === String(result.company || '').trim().toLowerCase() &&
+                String(item.role || item.title || '').trim().toLowerCase() === String(result.role || '').trim().toLowerCase())
+            ) {
+              item.status = 'evaluated';
+              item.grade = result.grade;
+              item.score = result.score;
+              item.verdict = result.verdict;
+              scanUpdated = true;
+            }
           }
-        }
-        if (scanUpdated) {
-          writeJsonAtomic(scanFile, scanList);
-        }
+          if (scanUpdated) {
+            writeJsonAtomic(scanFile, scanList);
+            syncScanResultsToSqlite(scanList);
+          }
+        });
 
         const scanResults = readJsonSafe(scanFile, []);
+        stream.phase = 'done';
         broadcastStream('evaluate', { type: 'complete', result });
+        broadcastStream('evaluate', { type: 'status', status: 'idle', phase: 'done' });
         return res.json({ ok: true, result, applications, scanResults, activity: buildActivityFeed() });
-      } catch {}
+      } catch (parseErr) {
+        console.warn('Failed to parse EVAL_RESULT_JSON:', parseErr?.message || parseErr);
+      }
     }
+    stream.phase = 'error';
     const errMessage = friendlyLogError(stderr || stdout || 'Could not evaluate this job.');
     broadcastStream('evaluate', { type: 'error', message: errMessage });
+    broadcastStream('evaluate', { type: 'status', status: 'idle', phase: 'error' });
     return res.status(500).json({ error: errMessage });
   });
 });
@@ -1146,10 +1751,22 @@ router.get('/resume/stream', (req, res) => {
 });
 
 router.post('/resume', (req, res) => {
+  const stream = pipelines.resume;
+  if (stream.status === 'running') {
+    return res.status(409).json({ error: 'A tailored resume is already being built.' });
+  }
+
   const { applicationId, jobId, jd } = req.body || {};
-  const targetId = applicationId || jobId;
-  if (!targetId && !jd) {
-    return res.status(400).json({ error: 'Please choose a job or paste a job description first.' });
+  const rawTarget = applicationId || jobId;
+  const targetId = typeof rawTarget === 'string' && rawTarget.trim() ? rawTarget.trim() : '';
+  const jdText = typeof jd === 'string' ? jd.trim() : '';
+
+  if (!targetId && jdText.length < 50) {
+    return res.status(400).json({
+      error: !jdText
+        ? 'Please choose a job or paste a job description first.'
+        : 'Please paste at least 50 characters of the job description.'
+    });
   }
 
   const cfg = buildConfigPayload();
@@ -1157,8 +1774,8 @@ router.post('/resume', (req, res) => {
     return res.status(400).json({ error: 'Please upload or paste your resume first.' });
   }
 
-  const stream = pipelines.resume;
   stream.status = 'running';
+  stream.cancelled = false;
   stream.logs = ['Customizing your resume for this role...'];
   broadcastStream('resume', { type: 'status', status: 'running' });
   broadcastStream('resume', { type: 'log', message: stream.logs[0] });
@@ -1168,8 +1785,9 @@ router.post('/resume', (req, res) => {
   if (targetId) {
     args.push(`--job-id=${targetId}`);
   } else {
-    tmpJdFile = path.join(dataDir, `.tmp-resume-jd-${Date.now()}.txt`);
-    fs.writeFileSync(tmpJdFile, String(jd), 'utf8');
+    const uniqueSuffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    tmpJdFile = path.join(dataDir, `.tmp-resume-jd-${uniqueSuffix}.txt`);
+    fs.writeFileSync(tmpJdFile, jdText, 'utf8');
     args.push(`--jd-file=${tmpJdFile}`);
   }
 
@@ -1177,25 +1795,27 @@ router.post('/resume', (req, res) => {
     cwd: getExecutionCwd(),
     env: getIsolatedChildEnv()
   });
+  stream.child = child;
 
   let output = '';
+  let responded = false;
   child.stdout.on('data', (d) => {
     const text = d.toString();
-    output += text;
+    if (output.length < 256 * 1024) output += text;
     for (const line of text.split(/\r?\n/)) {
       const clean = line.trim();
       if (!clean || clean.startsWith('RESUME_RESULT_JSON:')) continue;
-      stream.logs.push(clean);
+      pushStreamLog('resume', clean);
       broadcastStream('resume', { type: 'log', message: clean });
     }
   });
   child.stderr.on('data', (d) => {
     const text = d.toString();
-    output += text;
+    if (output.length < 256 * 1024) output += text;
     for (const line of text.split(/\r?\n/)) {
       const clean = line.trim();
       if (clean) {
-        stream.logs.push(clean);
+        pushStreamLog('resume', clean);
         broadcastStream('resume', { type: 'log', message: clean });
       }
     }
@@ -1205,9 +1825,12 @@ router.post('/resume', (req, res) => {
     if (tmpJdFile) {
       try { fs.unlinkSync(tmpJdFile); } catch {}
     }
+    stream.child = null;
     stream.status = 'idle';
+    if (responded) return;
+    responded = true;
     const errMsg = `Failed to start resume builder: ${err.message}`;
-    stream.logs.push(errMsg);
+    pushStreamLog('resume', errMsg);
     broadcastStream('resume', { type: 'log', message: errMsg });
     broadcastStream('resume', { type: 'error', message: errMsg });
     return res.status(500).json({ error: errMsg });
@@ -1217,7 +1840,10 @@ router.post('/resume', (req, res) => {
     if (tmpJdFile) {
       try { fs.unlinkSync(tmpJdFile); } catch {}
     }
+    stream.child = null;
     stream.status = 'idle';
+    if (responded) return;
+    responded = true;
 
     if (code === 0) {
       let parsed = {};
@@ -1254,11 +1880,43 @@ router.post('/resume', (req, res) => {
 router.post('/workspace/reset', (req, res) => {
   try {
     const { includeResume = false, includeKey = false } = req.body || {};
-    writeJsonAtomic(appsFile, []);
-    writeJsonAtomic(scanFile, []);
-    writeJsonAtomic(usageFile, { today: 0, limit_estimate: 1500 });
+    ensureWorkspaceDirs();
 
-    for (const extraFile of ['breaker.json', 'cv-profile.json', 'health-log.jsonl', 'job-ops.db', 'job-ops.db-wal', 'job-ops.db-shm']) {
+    for (const channel of ['scan', 'evaluate', 'resume']) {
+      const stream = pipelines[channel];
+      if (stream.child) {
+        stream.cancelled = true;
+        killChildTree(stream.child);
+        stream.child = null;
+      }
+      stream.status = 'idle';
+      stream.phase = 'idle';
+      stream.logs = [];
+    }
+
+    withFileLockSync(appsFile, () => writeJsonAtomic(appsFile, []));
+    withFileLockSync(scanFile, () => writeJsonAtomic(scanFile, []));
+    writeJsonAtomic(usageFile, {});
+
+    const backupsDir = path.join(dataDir, 'backups');
+    if (fs.existsSync(backupsDir)) {
+      try { fs.rmSync(backupsDir, { recursive: true, force: true }); } catch {}
+    }
+
+    if (fs.existsSync(dbFile)) {
+      try {
+        fs.unlinkSync(dbFile);
+      } catch {
+        // If SQLite is held open on Windows, clear all rows so deleted records cannot resurrect
+        try {
+          const db = new Database(dbFile, { timeout: 5000 });
+          db.exec('DELETE FROM applications; DELETE FROM scan_results;');
+          db.close();
+        } catch {}
+      }
+    }
+
+    for (const extraFile of ['breaker.json', 'cv-profile.json', 'health-log.jsonl', 'job-ops.db-wal', 'job-ops.db-shm']) {
       const target = path.join(dataDir, extraFile);
       if (fs.existsSync(target)) {
         try { fs.unlinkSync(target); } catch {}
@@ -1274,6 +1932,9 @@ router.post('/workspace/reset', (req, res) => {
     }
     if (includeKey && fs.existsSync(envFile)) {
       fs.unlinkSync(envFile);
+    }
+    if (fs.existsSync(configFile)) {
+      fs.unlinkSync(configFile);
     }
     ensureWorkspaceDirs();
 
@@ -1291,8 +1952,32 @@ router.post('/workspace/reset', (req, res) => {
 
 // 8. Quota Usage, Activity & Ops
 router.get('/usage', (_req, res) => {
-  const usage = readJsonSafe(usageFile, { today: 0, limit_estimate: 1500 });
-  res.json(usage);
+  const raw = readJsonSafe(usageFile, { today: 0, limit_estimate: 250 });
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date());
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const todayKey = `${map.year}-${map.month}-${map.day}`;
+  const dayEntry = raw[todayKey];
+  const geminiToday =
+    typeof dayEntry === 'number'
+      ? dayEntry
+      : Number(dayEntry?.success ?? raw.today ?? 0) || 0;
+  const groqToday = typeof dayEntry === 'object' ? Number(dayEntry?.groq_success ?? 0) || 0 : 0;
+  const geminiSaved = typeof dayEntry === 'object' ? Number(dayEntry?.gemini_saved ?? 0) || 0 : 0;
+  const env = parseEnvSafe();
+  const limitEstimate = Number(env.GEMINI_DAILY_REQUEST_LIMIT || raw.limit_estimate || 250) || 250;
+  res.json({
+    ...raw,
+    day: todayKey,
+    today: geminiToday,
+    limit_estimate: limitEstimate,
+    groq_today: groqToday,
+    gemini_saved: geminiSaved
+  });
 });
 
 router.get('/activity', (_req, res) => {

@@ -27,6 +27,7 @@ import { normalizeGeminiError } from "./llm/providers/gemini.mjs";
 export { saveEnvUpdates } from "./config-utils.mjs";
 
 const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
 const ENV_FILE = path.resolve(REPO_ROOT, ".env");
 const CONFIG_LOCAL_FILE = path.resolve(REPO_ROOT, "config.local.json");
 const CONFIG_FILE = path.resolve(REPO_ROOT, "config.json");
@@ -98,7 +99,8 @@ export async function verifyGroqKeyLive(apiKey) {
 }
 
 export async function extractCvFromPdf(pdfPath) {
-  const fullPath = path.resolve(process.cwd(), pdfPath);
+  const cleanPdfPath = String(pdfPath || "").trim().replace(/^["']+|["']+$/g, "").trim();
+  const fullPath = path.resolve(process.cwd(), cleanPdfPath);
   if (!fs.existsSync(fullPath)) {
     throw new Error(`File not found: ${fullPath}`);
   }
@@ -334,7 +336,8 @@ export async function runSetupWizard({ interactive = true, checkOnly = false } =
           console.log(`✅ Created starter ${CV_FILE} with prompts. Remember to replace [[...]] markers before evaluating jobs.`);
         }
       } else if (cvChoice === "2") {
-        const pdfPath = (await rl.question("Path to your PDF resume: ")).trim();
+        const rawPdfPath = (await rl.question("Path to your PDF resume: ")).trim();
+        const pdfPath = rawPdfPath.replace(/^["']+|["']+$/g, "").trim();
         try {
           const text = await extractCvFromPdf(pdfPath);
           if (!text || text.trim().length < 50) {
@@ -376,10 +379,8 @@ export async function runSetupWizard({ interactive = true, checkOnly = false } =
     const envUpdates = {
       GEMINI_API_KEY: currentGeminiKey,
       GEMINI_MODEL: DEFAULT_GEMINI_MODEL,
+      GROQ_API_KEY: currentGroqKey || null,
     };
-    if (currentGroqKey) {
-      envUpdates.GROQ_API_KEY = currentGroqKey;
-    }
     saveEnvUpdates(envUpdates);
     console.log("✅ Secrets safely persisted to .env");
 
@@ -390,7 +391,7 @@ export async function runSetupWizard({ interactive = true, checkOnly = false } =
       ...existingConfigLocal,
       name,
       gemini_model: DEFAULT_GEMINI_MODEL,
-      groq_model: "llama-3.3-70b-versatile",
+      groq_model: DEFAULT_GROQ_MODEL,
       target_roles: targetRoles,
       target_locations: targetLocations,
       experience_level: experienceLevel,
