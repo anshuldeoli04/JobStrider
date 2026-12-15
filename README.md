@@ -79,8 +79,8 @@ flowchart LR
         RUNNER["⏱️ Process Runner<br/><code>process-runner.mjs</code><br/>Sanitized Subprocess Runner"]
         HEALTH["🩺 Source Health<br/><code>sourceVerifier.mjs</code><br/>Circuit Breaker State Machine"]
         ATS_SCAN["⚡ ATS API Scrapers<br/><code>src/scrapers/</code><br/>Greenhouse • Lever • Ashby • FreeHire"]
-        STEALTH["🕵️ Stealth Scrapers<br/><code>browserLauncher.mjs</code><br/>Playwright Chromium + Stealth"]
-        REACH["🌐 Deep Job Reader<br/><code>deepJobReader.mjs</code><br/>Agent Reach CLI Integration"]
+        STEALTH["🕵️ Stealth Scrapers<br/><code>src/scrapers/browser/browserLauncher.mjs</code><br/>Playwright Chromium + Stealth"]
+        REACH["🌐 Deep Job Reader<br/><code>src/services/deepJobReader.mjs</code><br/>Agent Reach CLI Integration"]
     end
 
     subgraph EXT["🌐 External Platforms & APIs"]
@@ -105,7 +105,7 @@ flowchart LR
 
     subgraph S5["💾 Local-First Storage & Artifact Repository"]
         SQLITE[("🗄️ SQLite Engine<br/><code>src/storage/db.mjs</code><br/>WAL Mode • Indexed Queries")]
-        ATOMIC[("📁 Atomic JSON Store<br/><code>src/utils/fileLock.mjs</code><br/>applications.json • scan-cache.json")]
+        ATOMIC[("📁 Atomic JSON Store<br/><code>src/utils/fileLock.mjs</code><br/>applications.json • scan-results.json")]
         REPOS[("📦 Output Artifacts<br/><code>output/resumes/</code><br/><code>reports/interview-prep/</code>")]
     end
 
@@ -173,12 +173,12 @@ flowchart LR
 
 2. **Orchestrator & Ingestion Engine (Harvester)**:
    - **Express Bridge (`frontend/server/zeroApi.js`)**: Isolated backend server on port 3001 with rate limiting and strict CORS handling.
-   - **Subprocess Isolation (`process-runner.mjs`)**: Spawns isolated worker processes with sanitized environments (`sanitizeChildEnv`), systematically scrubbing sensitive credentials and database master keys.
+   - **Subprocess Isolation (`process-runner.mjs`)**: Every worker process — CLI *and* the web/desktop bridge — is spawned with an allow-listed environment (`sanitizeChildEnv`). The bridge applies it in one place (`getIsolatedChildEnv()` in `frontend/server/zeroApi.js`), so all five spawn sites inherit the same scrubbing of session secrets, encryption material and `DB_*` variables.
    - **Multi-Channel Harvesters (`src/scrapers/`)**: Fetches jobs via official REST endpoints (Greenhouse, Lever, Ashby, FreeHire), Playwright Chromium with stealth plugins for complex portals, and the Agent Reach CLI for credential-free LinkedIn deep-scraping.
    - **Fetch Health State Machine (`sourceVerifier.mjs`)**: Continuous health classification across 7 states (`HEALTHY`, `DEGRADED`, `EMPTY`, `SELECTOR_BROKEN`, `BLOCKED`, `THROTTLED_TIMEOUT`, `ERROR`) logged to `data/health-log.jsonl`.
 
 3. **Zero-Cost Security & Pre-Filter Sandbox**:
-   - **Adversarial Posting Guard (`postingGuard.mjs`)**: Strips invisible zero-width Unicode characters (`\u200B-\u200D`, `\uFEFF`), script tags, HTML comments, and heuristic prompt-injection triggers before sending text to AI models.
+   - **Adversarial Posting Guard (`postingGuard.mjs`)**: Strips invisible zero-width Unicode characters (`\u200B-\u200D`, `\uFEFF`), script tags, HTML comments and heuristic prompt-injection triggers before sending text to AI models, and returns a deterministic risk score. Anything scoring `>= 50` is **quarantined before any model call** (`assessPostingQuarantine` in `scan-evaluate.mjs`) and surfaced as a `Skip` result with the reason attached.
    - **Deterministic Pre-Filters (`jobFilterService.mjs`, `experienceService.mjs`)**: Filters titles against stoplists, enforces experience fit criteria, and filters locations at zero API token cost.
    - **Job Identity & Deduplication (`jobIdentity.mjs`)**: Canonicalizes URLs, scrubs tracking parameters, and computes deterministic content hashes to eliminate duplicate postings across runs.
 
@@ -189,8 +189,9 @@ flowchart LR
    - **Binary ATS Verifier (`atsVerifier.mjs`)**: Audits compiled PDF binary streams using `pdf-parse`, scoring text layer readability (0-100 pts), validating contact integrity, and preventing multi-page overflow spills.
 
 5. **Local-First Storage & Data Sovereignty**:
-   - **Embedded SQLite Engine (`src/storage/db.mjs`)**: `better-sqlite3` database (`data/job-ops.db`) operating in WAL mode with indexes across companies, grades, and statuses.
-   - **Atomic JSON Synchronization (`src/utils/fileLock.mjs`)**: Disk storage backed by transactional file locking (`applications.json`, `scan-cache.json`) for zero-database deployment flexibility.
+   - **Embedded SQLite Engine (`src/storage/db.mjs`)**: `better-sqlite3` database (`data/job-ops.db`) in WAL mode with indexes across companies, grades and statuses. The CLI pipeline reads and writes through it.
+   - **Atomic JSON Store (`src/utils/fileLock.mjs`)**: transactional file locking around `applications.json` and `scan-results.json`.
+   - **Storage is honest about its own shape**: the web/desktop bridge treats JSON as the read source of truth and writes SQLite as a mirror afterwards. That is deliberate dual-write, not a transaction — if the mirror write fails it is logged and the JSON stays authoritative. Treat `data/*.json` as the backup set.
    - **Immutable File Artifacts**: Rendered resumes and interview preparation dossiers reside strictly in local directories (`output/resumes/` and `reports/`).
 
 ---
@@ -348,8 +349,9 @@ node tracker.mjs
 
 ## 🛡️ Security & Privacy Architecture
 
-- **Adversarial Posting Guard**: All incoming job descriptions and scraped postings are sanitized through `postingGuard.mjs` before being passed to LLM prompts, stripping invisible zero-width Unicode characters, hidden HTML comments, script tags, prompt-injection patterns, and cross-script homoglyphs.
-- **Subprocess Environment Sanitization**: Subprocesses launched by the CLI runner inherit a strictly allow-listed environment (`sanitizeChildEnv`). System secrets, database passwords, and master keys are systematically scrubbed before executing child scripts.
+- **Adversarial Posting Guard**: All incoming job descriptions and scraped postings are sanitized through `postingGuard.mjs` before being passed to LLM prompts, stripping invisible zero-width Unicode characters, hidden HTML comments, script tags, prompt-injection patterns and cross-script homoglyphs. The resulting risk score is enforced, not advisory: a posting at or above the threshold is quarantined and never reaches a provider.
+- **Subprocess Environment Sanitization**: Every subprocess — CLI runner and web/desktop bridge alike — inherits a strictly allow-listed environment (`sanitizeChildEnv`). Session signing material, encryption material and database credentials are scrubbed before any child script runs.
+- **Single-user by design**: The bridge is a local control room, not a hosted service. Mutations require a bearer token, reads on loopback are intentionally unauthenticated, and there is exactly one local user. See [SECURITY.md](./SECURITY.md) before binding it to anything other than `127.0.0.1`.
 - **Zero Cloud Storage / 100% Local**: All scan results, application histories, tailored resumes, and evaluation reports are stored locally on your machine in atomic JSON and Markdown files under `data/`, `output/`, and `reports/`.
 - **Bring Your Own Key (BYOK)**: All LLM evaluations and resume tailoring run directly against your personal Gemini or Groq API keys with zero telemetry or middleman servers.
 
