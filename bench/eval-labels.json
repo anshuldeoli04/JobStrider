@@ -1,0 +1,35 @@
+{
+  "$comment": "Labeled evaluation set for JobStrider. Fill expected_grade with A/B/C/D/F (hand-graded by a human). Entries with null expected_grade are loaded but skipped, so this file can ship as a template. Keep jobs realistic: paste the same text the scanner would store (title + company + location + description).",
+  "version": 1,
+  "thresholds": { "A": 8.0, "B": 6.5, "C": 5.0, "D": 3.5 },
+  "candidate_profile": "Fresher software engineer, 0 years experience. Skills: Java, Spring Boot, Node.js, React, PostgreSQL, REST APIs, Git. Target roles: Software Engineer, Backend Developer, Full Stack Developer. Location: Bengaluru / Hyderabad / Remote India.",
+  "jobs": [
+    {
+      "id": "example-junior-backend",
+      "company": "Razorpay",
+      "role": "Software Engineer - Backend",
+      "location": "Bengaluru, India",
+      "min_experience_years": 0,
+      "content": "We are hiring a backend engineer for the payments platform. Requirements: 0-2 years experience, strong Node.js or Java, PostgreSQL, REST API design, understanding of distributed systems. You will build payment service endpoints, write tests and review code. Hybrid from Bengaluru.",
+      "expected_grade": null
+    },
+    {
+      "id": "example-senior-backend",
+      "company": "Flipkart",
+      "role": "Senior Software Engineer - Backend",
+      "location": "Bengaluru, India",
+      "min_experience_years": 6,
+      "content": "Looking for a senior backend engineer with 6+ years building large scale distributed systems. Requirements: deep Java, Kafka, microservices, ownership of service SLOs, mentoring. You will lead design reviews and own critical payment paths.",
+      "expected_grade": null
+    },
+    {
+      "id": "example-sales-role",
+      "company": "Unacademy",
+      "role": "Business Development Executive",
+      "location": "Delhi NCR, India",
+      "min_experience_years": 0,
+      "content": "We are looking for a business development executive to drive inside sales. Requirements: excellent communication, 0-1 years experience, target-driven mindset. You will call leads, close admissions and maintain CRM records.",
+      "expected_grade": null
+    }
+  ]
+}

@@ -17,7 +17,8 @@
     "templates/",
     "companies.json",
     "config.example.json",
-    "cv.example.md"
+    "cv.example.md",
+    "bench/"
   ],
   "engines": {
     "node": ">=20.0.0"
@@ -32,6 +33,7 @@
     "ui:build": "npm --prefix frontend run build",
     "install:browsers": "npx playwright install chromium",
     "test": "node test/runner.mjs",
+    "eval:bench": "node bench/run-bench.mjs",
     "smoke": "node test/smoke.test.mjs",
     "evaluate": "node evaluate.mjs",
     "tracker": "node tracker.mjs",
