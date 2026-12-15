@@ -58,7 +58,7 @@ const STARTER_DEFAULTS = {
   expected_ctc_lpa: '',
   target_roles: ['Software Engineer', 'Frontend Developer', 'Backend Developer', 'Full Stack Developer'],
   target_locations: ['Remote', 'Bengaluru', 'Hyderabad', 'Pune', 'Delhi NCR'],
-  disabled_sources: ['wellfound', 'naukri', 'internshala']
+  disabled_sources: ['wellfound', 'naukri', 'internshala', 'reach_linkedin', 'foundit', 'indeed']
 };
 
 function ensureWorkspaceDirs() {
@@ -160,6 +160,19 @@ const ALLOWED_SOURCES = new Set([
   'ashby',
   'freehire',
   'careers_page',
+  'wellfound',
+  'naukri',
+  'internshala',
+  'reach_linkedin',
+  'foundit',
+  'indeed'
+]);
+
+// Sources that scrape third-party job portals with browser automation or a
+// retrieval bridge. The official ATS APIs above are covered by their public
+// board terms; these are not, so they stay off by default and require explicit
+// per-run consent from the user.
+const STEALTH_SOURCES = new Set([
   'wellfound',
   'naukri',
   'internshala',
@@ -1098,6 +1111,20 @@ router.post('/scan', (req, res) => {
   const safeSources = Array.isArray(sources)
     ? sources.map((s) => String(s || '').trim().toLowerCase()).filter((s) => ALLOWED_SOURCES.has(s))
     : [];
+
+  // Stealth sources are opt-in per run, not just a config toggle.
+  const requestedStealth = safeSources.filter((s) => STEALTH_SOURCES.has(s));
+  if (requestedStealth.length > 0 && req.body?.consentStealth !== true) {
+    return res.status(428).json({
+      error:
+        'These sources scrape third-party job portals rather than an official board API, so they need explicit ' +
+        'consent before they can run: ' +
+        requestedStealth.join(', ') +
+        " You are responsible for complying with each portal's terms of service.",
+      code: 'STEALTH_CONSENT_REQUIRED',
+      sources: requestedStealth
+    });
+  }
   if (Array.isArray(sources) && sources.length > 0 && safeSources.length === 0) {
     return res.status(400).json({ error: 'No valid job board sources were selected.' });
   }
