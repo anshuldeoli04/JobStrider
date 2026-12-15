@@ -134,3 +134,6 @@ test-tmp*
 FULL_CODEBASE.md
 TASK_BRIEF.md
 .archify/
+
+# audit work logs (local only)
+.audit-logs/
