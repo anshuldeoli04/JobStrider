@@ -14,6 +14,7 @@ import { validateSafeUrl } from '../../src/utils/urlValidator.mjs';
 import { withFileLockSync, writeJsonFileAtomic } from '../../src/utils/fileLock.mjs';
 import { normalizeGeminiError } from '../../llm/providers/gemini.mjs';
 import { jobKey } from '../../jobIdentity.mjs';
+import { sanitizeChildEnv } from '../../process-runner.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../../');
@@ -510,10 +511,20 @@ function getExecutionCwd() {
   return repoRoot;
 }
 
-function getIsolatedChildEnv(extra = {}) {
+/**
+ * Build the environment for every child pipeline process (scan / evaluate / resume /
+ * ATS / interview prep).
+ *
+ * This used to spread `...process.env`, which handed session signing material and
+ * workspace encryption material to every spawned worker. It now goes through the
+ * same allowlist the CLI runner uses (process-runner.mjs), so a single change here
+ * covers all five spawn sites instead of patching each call site.
+ */
+export function getIsolatedChildEnv(extra = {}) {
   const env = parseEnvSafe();
-  return {
-    ...process.env,
+  const localConfig = readJsonSafe(configFile, {});
+
+  return sanitizeChildEnv(process.env, {
     ELECTRON_RUN_AS_NODE: '1',
     JOBSTRIDER_ISOLATED: '1',
     JOBSTRIDER_TEST_WORKSPACE: workspaceRoot,
@@ -528,12 +539,12 @@ function getIsolatedChildEnv(extra = {}) {
     GROQ_API_KEY: env.GROQ_API_KEY || '',
     GEMINI_MODEL: env.GEMINI_MODEL || STARTER_DEFAULTS.gemini_model,
     GROQ_MODEL: env.GROQ_MODEL || STARTER_DEFAULTS.groq_model,
-    GROQ_PRESCREEN_ENABLED: String(readJsonSafe(configFile, {}).groq_prescreen_enabled ?? true),
-    ALLOW_GROQ_SCORING_FALLBACK: String(Boolean(readJsonSafe(configFile, {}).allow_groq_scoring_fallback)),
+    GROQ_PRESCREEN_ENABLED: String(localConfig.groq_prescreen_enabled ?? true),
+    ALLOW_GROQ_SCORING_FALLBACK: String(Boolean(localConfig.allow_groq_scoring_fallback)),
     CI: '1',
     FORCE_COLOR: '0',
-    ...extra
-  };
+    ...extra,
+  });
 }
 
 function mapExperienceYears(levelSlug) {
