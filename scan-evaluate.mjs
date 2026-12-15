@@ -30,8 +30,35 @@ import { safeJsonParse } from "./llm/jsonUtils.mjs";
 import { logLLM } from "./llm/logger.mjs";
 import { jobKey, isSameJob } from "./jobIdentity.mjs";
 import { validateSafeUrl } from "./src/utils/urlValidator.mjs";
+import { sanitizePosting } from "./src/security/postingGuard.mjs";
 
 export const PAGE_SIZE = 25;
+
+/**
+ * Posting guard quarantine threshold.
+ * sanitizePosting() has always computed riskScore/isSafe/flags, but every caller
+ * only consumed .cleanedText, so the verdict was discarded. Anything at or above
+ * this score is not sent to an LLM at all.
+ */
+export const QUARANTINE_RISK_THRESHOLD = 50;
+
+/**
+ * Decide whether an untrusted posting should be blocked from LLM evaluation.
+ * Text is never trusted: hidden zero-width characters, HTML comments, script tags,
+ * homoglyph scripts and injection phrases all contribute to the risk score.
+ */
+export function assessPostingQuarantine(job = {}) {
+  const raw = `${job.role || ""}\n${job.company || ""}\n${job.content || ""}`;
+  if (!raw.trim()) return { quarantined: false, riskScore: 0, flags: [] };
+
+  const result = sanitizePosting(raw);
+  const riskScore = Number(result.riskScore) || 0;
+  return {
+    quarantined: riskScore >= QUARANTINE_RISK_THRESHOLD,
+    riskScore,
+    flags: result.flags || [],
+  };
+}
 const SCAN_TABLE_LIMIT = PAGE_SIZE;
 const SCAN_TABLE_COLUMNS = {
   serial: 5,
@@ -657,6 +684,45 @@ export async function runStage1PreScreen(job, cvCompact, experienceProfile, conf
 
 export async function evaluateJob(job, cvCompact, experienceProfile, config) {
   await ensureJobContent(job);
+
+  // Enforcement gate: a high-risk posting is never sent to any model.
+  // This runs before the Groq pre-screen so a hostile listing costs zero tokens.
+  const quarantine = assessPostingQuarantine(job);
+  if (quarantine.quarantined) {
+    const flagList = quarantine.flags.join(", ") || "unspecified";
+    logLLM(
+      `[PostingGuard] Quarantined ${job.company || "unknown company"} - ${job.role || "unknown role"}: ` +
+        `risk ${quarantine.riskScore}/100 (${flagList}). Skipping LLM evaluation.`
+    );
+    const blocked = validateEvaluation(
+      {
+        score: 1,
+        verdict: "Skip",
+        fit_summary:
+          "Listing quarantined before AI evaluation: hidden content or prompt-injection patterns detected in the posting text.",
+        strengths: [],
+        gaps: [
+          "Posting contains hidden or injected instructions",
+          "Not evaluated by AI for safety reasons",
+        ],
+        action: "Open the original posting and review it manually before applying.",
+      },
+      {
+        company: job.company,
+        role: job.role,
+        location: job.location,
+        provider: "posting-guard",
+        model: "deterministic",
+        evaluated_by: "posting-guard/deterministic (quarantined)",
+        hasDescription: isValidJobContent(job.content),
+        gradeThresholds: config?.grade_thresholds,
+      }
+    );
+    blocked.quarantined = true;
+    blocked.risk_score = quarantine.riskScore;
+    blocked.risk_flags = quarantine.flags;
+    return blocked;
+  }
 
   const preScreen = await runStage1PreScreen(job, cvCompact, experienceProfile, config);
   if (preScreen.rejected && preScreen.evaluation) {
