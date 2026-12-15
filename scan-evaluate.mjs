@@ -31,6 +31,7 @@ import { logLLM } from "./llm/logger.mjs";
 import { jobKey, isSameJob } from "./jobIdentity.mjs";
 import { validateSafeUrl } from "./src/utils/urlValidator.mjs";
 import { sanitizePosting } from "./src/security/postingGuard.mjs";
+import { preEvaluateBatches } from "./src/services/batchEvaluator.mjs";
 
 export const PAGE_SIZE = 25;
 
@@ -932,9 +933,39 @@ async function main() {
   const evalBudgetMs = Number(process.env.EVAL_TIME_BUDGET_MS || 8 * 60 * 1000);
   const evalStartedAt = Date.now();
 
+  const batchKey = (job) =>
+    jobKey(job) || `${job.company || ""}|${job.role || ""}|${job.url || job.apply_url || ""}`;
+
+  // Batched pre-pass: one provider call for a group of jobs instead of one per job.
+  // Every failure mode falls back to the per-job path below, so this can only
+  // change speed - never correctness.
+  let batchCache = new Map();
+  try {
+    batchCache = await preEvaluateBatches({
+      jobs: toEvaluate,
+      cvCompact,
+      experienceProfile,
+      config,
+      isQuarantined: (job) => assessPostingQuarantine(job).quarantined,
+      jobKeyFn: batchKey,
+      budgetMs: evalBudgetMs,
+      startedAt: evalStartedAt,
+    });
+    if (batchCache.size > 0) {
+      console.log(`[Batch] ${batchCache.size} job(s) pre-scored in ${Math.ceil(batchCache.size / 5)} call(s).`);
+    }
+  } catch (err) {
+    // Quota exhaustion still surfaces per job below, where it is already handled.
+    logLLM(`[Batch] Skipped batch pre-pass: ${String(err?.message || err).slice(0, 120)}`);
+  }
+
   for (let i = 0; i < toEvaluate.length; i++) {
-    // T-7 #1: Cooperative time budget checked between jobs
-    if (evalBudgetMs > 0 && Date.now() - evalStartedAt >= evalBudgetMs) {
+    const job = toEvaluate[i];
+    const cachedEval = batchCache.get(batchKey(job));
+
+    // T-7 #1: Cooperative time budget checked between jobs.
+    // Batch results were already paid for, so they still get written out.
+    if (!cachedEval && evalBudgetMs > 0 && Date.now() - evalStartedAt >= evalBudgetMs) {
       const pendingCount = toEvaluate.length - i;
       console.log(`\n${"─".repeat(70)}`);
       console.log(`⏰ Time budget reached (${Math.round(evalBudgetMs / 1000)}s). ${pendingCount} jobs still pending (status: "new").`);
@@ -942,14 +973,13 @@ async function main() {
       break;
     }
 
-    const job = toEvaluate[i];
     const current = i + 1;
     const total = toEvaluate.length;
     const company = job.company || "Unknown";
     const title = job.role || "Unknown";
 
     try {
-      const result = await evaluateJob(job, cvCompact, experienceProfile, config);
+      const result = cachedEval || (await evaluateJob(job, cvCompact, experienceProfile, config));
       const shouldSave = !autoMode || ["A", "B"].includes(result.grade);
 
       if (shouldSave) {
