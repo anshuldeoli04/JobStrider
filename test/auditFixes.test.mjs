@@ -107,6 +107,8 @@ test("Regression: zeroApi blocks ats-report path traversal, .env newline injecti
 
     const { app } = await import("./frontend/server/index.js");
     const { workspaceRoot } = await import("./frontend/server/zeroApi.js");
+    const { closeStorage } = await import("./frontend/server/storage.mjs");
+    closeStorage();
     fs.rmSync(workspaceRoot, { recursive: true, force: true });
 
     const srv = await new Promise((resolve) => {
@@ -123,15 +125,27 @@ test("Regression: zeroApi blocks ats-report path traversal, .env newline injecti
       });
       assert.strictEqual(resetRes.status, 200);
 
-      const appsPath = path.join(workspaceRoot, "data", "applications.json");
-      fs.writeFileSync(
-        appsPath,
-        JSON.stringify([{ id: "trav-1", company: "Test", role: "Dev", status: "evaluated", resume_pdf: "package.json" }]),
-        "utf8"
-      );
+      // Seed through the real store (SQLite). Writing applications.json behind the
+      // server's back no longer has any effect: JSON is an export artifact now.
+      const storage = await import("./frontend/server/storage.mjs");
+      storage.replaceAllApplications([
+        { id: "trav-1", company: "Test", role: "Dev", status: "evaluated", resume_pdf: "package.json" },
+      ]);
 
       const atsRes = await fetch(baseUrl + "/api/applications/trav-1/ats-report");
       assert.strictEqual(atsRes.status, 403);
+
+      // Contract check: a JSON file is not a read path any more.
+      fs.writeFileSync(
+        path.join(workspaceRoot, "data", "applications.json"),
+        JSON.stringify([{ id: "json-only", company: "Ghost", role: "Dev", status: "evaluated" }]),
+        "utf8"
+      );
+      const appsAfterJsonWrite = await fetch(baseUrl + "/api/applications");
+      const appsJson = await appsAfterJsonWrite.json();
+      const listed = (Array.isArray(appsJson) ? appsJson : appsJson.applications || []).map((a) => a.id);
+      assert.ok(!listed.includes("json-only"), "JSON must not be read back as data");
+      assert.ok(listed.includes("trav-1"), "SQLite rows must be served");
 
       const badStatusRes = await fetch(baseUrl + "/api/applications/trav-1", {
         method: "PATCH",
@@ -159,6 +173,7 @@ test("Regression: zeroApi blocks ats-report path traversal, .env newline injecti
       }
     } finally {
       await new Promise((resolve) => srv.close(resolve));
+      closeStorage();
       fs.rmSync(workspaceRoot, { recursive: true, force: true });
     }
   `;

@@ -5,7 +5,6 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import Database from 'better-sqlite3';
 import { normalizeCvText } from './utils/cvParser.js';
 import { verifyPdfAts } from '../../src/services/atsVerifier.mjs';
 import { findStaleApplications, generateFollowUpEmail, generateLinkedInNote, generateCoverNote } from '../../src/services/outreachService.mjs';
@@ -15,6 +14,18 @@ import { withFileLockSync, writeJsonFileAtomic } from '../../src/utils/fileLock.
 import { normalizeGeminiError } from '../../llm/providers/gemini.mjs';
 import { jobKey } from '../../jobIdentity.mjs';
 import { sanitizeChildEnv } from '../../process-runner.mjs';
+import {
+  initStorage,
+  listApplications,
+  replaceAllApplications,
+  listScanResults,
+  replaceAllScanResults,
+  importFromJsonIfEmpty,
+  exportJsonSnapshots,
+  clearAll as clearStorage,
+  closeStorage,
+  getStoragePath,
+} from './storage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../../');
@@ -59,6 +70,17 @@ function ensureWorkspaceDirs() {
 }
 
 ensureWorkspaceDirs();
+
+// SQLite is the single source of truth for this bridge. JSON snapshots are read
+// once, to import an older workspace, and written only when the user exports.
+initStorage({ dbfile: dbFile, appsJson: appsFile, scanJson: scanFile });
+const _importedWorkspace = importFromJsonIfEmpty();
+if (_importedWorkspace.applications || _importedWorkspace.scan_results) {
+  console.log(
+    `[JobStrider] Imported legacy workspace JSON into SQLite: ` +
+      `${_importedWorkspace.applications} application(s), ${_importedWorkspace.scan_results} scan result(s).`
+  );
+}
 
 const router = express.Router();
 
@@ -283,176 +305,8 @@ function normalizeApplicationRecord(app) {
   };
 }
 
-function ensureWorkspaceSqliteSchema(db) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS scan_results (
-      url TEXT PRIMARY KEY,
-      job_key TEXT,
-      company TEXT,
-      role TEXT,
-      location TEXT,
-      grade TEXT,
-      score REAL,
-      source TEXT,
-      status TEXT,
-      eval_attempts INTEGER DEFAULT 0,
-      created_at INTEGER,
-      updated_at INTEGER,
-      raw_data TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_scan_company ON scan_results(company);
-    CREATE INDEX IF NOT EXISTS idx_scan_grade ON scan_results(grade);
-    CREATE INDEX IF NOT EXISTS idx_scan_created ON scan_results(created_at);
-    CREATE INDEX IF NOT EXISTS idx_scan_status ON scan_results(status);
-
-    CREATE TABLE IF NOT EXISTS applications (
-      id TEXT PRIMARY KEY,
-      company TEXT,
-      role TEXT,
-      location TEXT,
-      grade TEXT,
-      score REAL,
-      status TEXT,
-      url TEXT,
-      created_at INTEGER,
-      updated_at INTEGER,
-      raw_data TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_apps_company ON applications(company);
-    CREATE INDEX IF NOT EXISTS idx_apps_grade ON applications(grade);
-    CREATE INDEX IF NOT EXISTS idx_apps_created ON applications(created_at);
-    CREATE INDEX IF NOT EXISTS idx_apps_status ON applications(status);
-  `);
-}
-
-function syncApplicationUpdatesToSqlite(updatedApps, { reconcile = false } = {}) {
-  if (!Array.isArray(updatedApps)) return;
-  if (!reconcile && updatedApps.length === 0) return;
-  let db = null;
-  try {
-    ensureWorkspaceDirs();
-    db = new Database(dbFile, { timeout: 10000 });
-    db.pragma('journal_mode = WAL');
-    db.pragma('busy_timeout = 10000');
-    ensureWorkspaceSqliteSchema(db);
-    const upsertStmt = db.prepare(`
-      INSERT OR REPLACE INTO applications (
-        id, company, role, location, grade, score, status, url, created_at, updated_at, raw_data
-      ) VALUES (
-        @id, @company, @role, @location, @grade, @score, @status, @url, @created_at, @updated_at, @raw_data
-      )
-    `);
-    const deleteStmt = db.prepare('DELETE FROM applications WHERE id = ?');
-    const tx = db.transaction((apps) => {
-      const now = Date.now();
-      const keepIds = new Set();
-      for (const app of apps) {
-        if (!app || !app.id) continue;
-        const idStr = String(app.id);
-        keepIds.add(idStr);
-        upsertStmt.run({
-          id: idStr,
-          company: app.company || '',
-          role: app.role || '',
-          location: app.location || '',
-          grade: app.grade || null,
-          score: typeof app.score === 'number' ? app.score : null,
-          status: app.status || 'evaluated',
-          url: app.url || app.apply_url || '',
-          created_at: Number(app.created_at) || Date.parse(app.evaluated_at || app.timestamp || '') || now,
-          updated_at: now,
-          raw_data: JSON.stringify(app)
-        });
-      }
-      if (reconcile) {
-        const existingRows = db.prepare('SELECT id FROM applications').all();
-        for (const row of existingRows) {
-          if (!keepIds.has(String(row.id))) {
-            deleteStmt.run(row.id);
-          }
-        }
-      }
-    });
-    tx(updatedApps);
-  } catch (err) {
-    console.warn('syncApplicationUpdatesToSqlite failed:', err.message);
-  } finally {
-    if (db) {
-      try { db.close(); } catch {}
-    }
-  }
-}
-
-function syncScanResultsToSqlite(scanItems) {
-  if (!Array.isArray(scanItems) || scanItems.length === 0) return;
-  let db = null;
-  try {
-    ensureWorkspaceDirs();
-    db = new Database(dbFile, { timeout: 10000 });
-    db.pragma('journal_mode = WAL');
-    db.pragma('busy_timeout = 10000');
-    ensureWorkspaceSqliteSchema(db);
-    const upsertStmt = db.prepare(`
-      INSERT OR REPLACE INTO scan_results (
-        url, job_key, company, role, location, grade, score, source, status,
-        eval_attempts, created_at, updated_at, raw_data
-      ) VALUES (
-        @url, @job_key, @company, @role, @location, @grade, @score, @source, @status,
-        @eval_attempts, @created_at, @updated_at, @raw_data
-      )
-    `);
-    const tx = db.transaction((items) => {
-      const now = Date.now();
-      for (const item of items) {
-        if (!item || (!item.url && !item.link)) continue;
-        const url = item.url || item.link;
-        upsertStmt.run({
-          url,
-          job_key: jobKey(item),
-          company: item.company || '',
-          role: item.role || item.title || '',
-          location: item.location || '',
-          grade: item.grade || null,
-          score: typeof item.score === 'number' ? item.score : null,
-          source: item.source || '',
-          status: item.status || 'new',
-          eval_attempts: Number(item.eval_attempts) || 0,
-          created_at: Number(item.scanned_at || item.created_at) || now,
-          updated_at: now,
-          raw_data: JSON.stringify(item)
-        });
-      }
-    });
-    tx(scanItems);
-  } catch (err) {
-    console.warn('syncScanResultsToSqlite failed:', err.message);
-  } finally {
-    if (db) {
-      try { db.close(); } catch {}
-    }
-  }
-}
-
-function deleteApplicationFromSqlite(id) {
-  if (!fs.existsSync(dbFile)) return;
-  let db = null;
-  try {
-    db = new Database(dbFile, { timeout: 10000 });
-    db.pragma('journal_mode = WAL');
-    db.pragma('busy_timeout = 10000');
-    ensureWorkspaceSqliteSchema(db);
-    db.prepare('DELETE FROM applications WHERE id = ?').run(String(id));
-  } catch (err) {
-    console.warn('deleteApplicationFromSqlite failed:', err.message);
-  } finally {
-    if (db) {
-      try { db.close(); } catch {}
-    }
-  }
-}
-
 function loadAppsFromWorkspace() {
-  const raw = readJsonSafe(appsFile, []);
+  const raw = listApplications();
   return Array.isArray(raw) ? raw.map(normalizeApplicationRecord) : [];
 }
 
@@ -935,7 +789,7 @@ router.patch('/applications/:id', (req, res) => {
     return res.status(400).json({ error: `Invalid status. Allowed: ${Array.from(ALLOWED_STATUSES).join(', ')}` });
   }
   const result = withFileLockSync(appsFile, () => {
-    const items = readJsonSafe(appsFile, []);
+    const items = listApplications();
     let found = null;
     const nowIso = new Date().toISOString();
     const updated = items.map((app) => {
@@ -954,8 +808,7 @@ router.patch('/applications/:id', (req, res) => {
       return app;
     });
     if (!found) return null;
-    writeJsonAtomic(appsFile, updated);
-    syncApplicationUpdatesToSqlite([found]);
+    replaceAllApplications(updated);
     return normalizeApplicationRecord(found);
   });
   if (result) return res.json(result);
@@ -972,7 +825,7 @@ router.patch('/applications', (req, res) => {
   }
   const idSet = new Set(ids.map(String));
   const payload = withFileLockSync(appsFile, () => {
-    const items = readJsonSafe(appsFile, []);
+    const items = listApplications();
     const changed = [];
     const nowIso = new Date().toISOString();
     const updated = items.map((app) => {
@@ -990,8 +843,7 @@ router.patch('/applications', (req, res) => {
       }
       return app;
     });
-    writeJsonAtomic(appsFile, updated);
-    if (changed.length) syncApplicationUpdatesToSqlite(changed);
+    replaceAllApplications(updated);
     return { ok: true, updatedCount: changed.length, applications: updated.map(normalizeApplicationRecord) };
   });
   res.json(payload);
@@ -1000,11 +852,11 @@ router.patch('/applications', (req, res) => {
 router.delete('/applications/:id', (req, res) => {
   const { id } = req.params;
   const result = withFileLockSync(appsFile, () => {
-    const items = readJsonSafe(appsFile, []);
+    const items = listApplications();
     const next = items.filter((app) => String(app.id) !== String(id));
     if (next.length === items.length) return null;
-    writeJsonAtomic(appsFile, next);
-    deleteApplicationFromSqlite(id);
+    // replaceAllApplications reconciles: rows missing from `next` are removed.
+    replaceAllApplications(next);
     return next.map(normalizeApplicationRecord);
   });
   if (!result) {
@@ -1016,7 +868,7 @@ router.delete('/applications/:id', (req, res) => {
 // ATS Report Audit Endpoint
 router.get('/applications/:id/ats-report', async (req, res) => {
   const { id } = req.params;
-  const items = readJsonSafe(appsFile, []);
+  const items = listApplications();
   const app = items.find((a) => String(a.id) === String(id));
   if (!app) return res.status(404).json({ error: 'Application not found' });
 
@@ -1058,7 +910,7 @@ router.get('/applications/:id/ats-report', async (req, res) => {
 // Interview Prep Dossier Endpoints
 router.post('/applications/:id/interview-prep', (req, res) => {
   const { id } = req.params;
-  const items = readJsonSafe(appsFile, []);
+  const items = listApplications();
   const app = items.find((a) => String(a.id) === String(id));
   if (!app) return res.status(404).json({ error: 'Application not found' });
 
@@ -1096,12 +948,11 @@ router.post('/applications/:id/interview-prep', (req, res) => {
     if (code === 0 && match) {
       try {
         const parsed = JSON.parse(match[1].trim());
-        const rawApps = readJsonSafe(appsFile, []);
+        const rawApps = listApplications();
         const updatedApp = Array.isArray(rawApps)
           ? rawApps.find((a) => String(a.id) === String(id))
           : null;
         if (updatedApp) {
-          syncApplicationUpdatesToSqlite([updatedApp]);
         }
         return res.json({
           ok: true,
@@ -1117,7 +968,7 @@ router.post('/applications/:id/interview-prep', (req, res) => {
 
 router.get('/applications/:id/interview-prep', (req, res) => {
   const { id } = req.params;
-  const items = readJsonSafe(appsFile, []);
+  const items = listApplications();
   const app = items.find((a) => String(a.id) === String(id));
   if (!app) return res.status(404).json({ error: 'Application not found' });
 
@@ -1129,7 +980,7 @@ router.get('/applications/:id/interview-prep', (req, res) => {
 
 // Outreach & Stale Applications Endpoints
 router.get('/ops/stale-applications', (_req, res) => {
-  const items = readJsonSafe(appsFile, []);
+  const items = listApplications();
   const config = readJsonSafe(configFile, {});
   const candidateName = (config.name || '').trim();
   const stale = findStaleApplications(items, 10);
@@ -1158,7 +1009,7 @@ router.get('/ops/stale-applications', (_req, res) => {
 
 router.post('/applications/:id/outreach', (req, res) => {
   const { id } = req.params;
-  const items = readJsonSafe(appsFile, []);
+  const items = listApplications();
   const app = items.find((a) => String(a.id) === String(id));
   if (!app) return res.status(404).json({ error: 'Application not found' });
 
@@ -1192,7 +1043,7 @@ router.post('/applications/:id/outreach', (req, res) => {
 
 // 4. Job Discovery / Scanner & Live SSE Stream
 router.get('/scan-results', (_req, res) => {
-  const results = readJsonSafe(scanFile, []);
+  const results = listScanResults();
   res.json(Array.isArray(results) ? results : []);
 });
 
@@ -1325,7 +1176,7 @@ router.post('/scan', (req, res) => {
       broadcastStream('scan', { type: 'status', status: 'idle', phase: 'cancelled' });
       return;
     }
-    const scanResults = readJsonSafe(scanFile, []);
+    const scanResults = listScanResults();
     const applications = loadAppsFromWorkspace();
     const activity = buildActivityFeed();
     const okPartial = code === 2 && (scanResults.length > 0 || applications.length > 0);
@@ -1511,10 +1362,8 @@ router.post('/evaluate', async (req, res) => {
         broadcastStream('evaluate', { type: 'status', status: 'idle', phase: 'cancelled' });
         return res.status(499).json({ ok: false, cancelled: true, error: 'Evaluation stopped by user.' });
       }
-      const rawApps = readJsonSafe(appsFile, []);
-      const scanResults = readJsonSafe(scanFile, []);
-      if (Array.isArray(rawApps)) syncApplicationUpdatesToSqlite(rawApps, { reconcile: true });
-      if (Array.isArray(scanResults)) syncScanResultsToSqlite(scanResults);
+      const rawApps = listApplications();
+      const scanResults = listScanResults();
       const applications = loadAppsFromWorkspace();
       if (code === 0 || code === 2) {
         stream.phase = 'done';
@@ -1690,17 +1539,15 @@ router.post('/evaluate', async (req, res) => {
       try {
         const rawResult = JSON.parse(match[1].trim());
         const result = normalizeApplicationRecord(rawResult);
-        const rawApps = readJsonSafe(appsFile, []);
+        const rawApps = listApplications();
         if (Array.isArray(rawApps)) {
-          syncApplicationUpdatesToSqlite(rawApps, { reconcile: true });
         } else if (rawResult) {
-          syncApplicationUpdatesToSqlite([rawResult]);
         }
         const applications = loadAppsFromWorkspace();
 
         // Also record grade and score directly on the scan item if it was from scanResults
         withFileLockSync(scanFile, () => {
-          const scanList = readJsonSafe(scanFile, []);
+          const scanList = listScanResults();
           let scanUpdated = false;
           for (const item of scanList) {
             if (
@@ -1717,12 +1564,11 @@ router.post('/evaluate', async (req, res) => {
             }
           }
           if (scanUpdated) {
-            writeJsonAtomic(scanFile, scanList);
-            syncScanResultsToSqlite(scanList);
+            replaceAllScanResults(scanList);
           }
         });
 
-        const scanResults = readJsonSafe(scanFile, []);
+        const scanResults = listScanResults();
         stream.phase = 'done';
         broadcastStream('evaluate', { type: 'complete', result });
         broadcastStream('evaluate', { type: 'status', status: 'idle', phase: 'done' });
@@ -1888,6 +1734,31 @@ router.post('/resume', (req, res) => {
 });
 
 // 7. Workspace Reset (keeps user totally in control of their clean workspace)
+/**
+ * Write JSON snapshots on demand.
+ * JSON used to be written on every mutation (dual-write); it is now purely an
+ * export/backup artifact, so this is the only place it gets produced.
+ */
+router.post('/export', (_req, res) => {
+  try {
+    const result = exportJsonSnapshots();
+    res.json({ ok: true, exported: result });
+  } catch (err) {
+    res.status(500).json({ error: `Export failed: ${err.message}` });
+  }
+});
+
+router.get('/storage', (_req, res) => {
+  res.json({
+    backend: 'sqlite',
+    journal_mode: 'WAL',
+    file: path.basename(getStoragePath() || ''),
+    applications: listApplications().length,
+    scan_results: listScanResults().length,
+    json_role: 'export-only',
+  });
+});
+
 router.post('/workspace/reset', (req, res) => {
   try {
     const { includeResume = false, includeKey = false } = req.body || {};
@@ -1905,8 +1776,7 @@ router.post('/workspace/reset', (req, res) => {
       stream.logs = [];
     }
 
-    withFileLockSync(appsFile, () => writeJsonAtomic(appsFile, []));
-    withFileLockSync(scanFile, () => writeJsonAtomic(scanFile, []));
+    clearStorage();
     writeJsonAtomic(usageFile, {});
 
     const backupsDir = path.join(dataDir, 'backups');
@@ -1914,16 +1784,13 @@ router.post('/workspace/reset', (req, res) => {
       try { fs.rmSync(backupsDir, { recursive: true, force: true }); } catch {}
     }
 
+    // Release the handle before touching the database file (Windows keeps it open).
+    closeStorage();
     if (fs.existsSync(dbFile)) {
       try {
         fs.unlinkSync(dbFile);
       } catch {
-        // If SQLite is held open on Windows, clear all rows so deleted records cannot resurrect
-        try {
-          const db = new Database(dbFile, { timeout: 5000 });
-          db.exec('DELETE FROM applications; DELETE FROM scan_results;');
-          db.close();
-        } catch {}
+        // Re-opening and clearing below guarantees no deleted record can resurrect.
       }
     }
 
@@ -1938,6 +1805,10 @@ router.post('/workspace/reset', (req, res) => {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     }
+
+    // Bring storage back up for the remainder of this process.
+    initStorage({ dbfile: dbFile, appsJson: appsFile, scanJson: scanFile });
+    clearStorage();
     if (includeResume && fs.existsSync(cvFile)) {
       fs.unlinkSync(cvFile);
     }

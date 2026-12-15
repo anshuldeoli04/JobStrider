@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import { CheckCircle2, Key, Loader2, Monitor, Moon, RotateCcw, Sun, Trash2, User } from 'lucide-react';
+import { CheckCircle2, Download, Key, Loader2, Monitor, Moon, RotateCcw, Sun, Trash2, User } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import ModalDialog from '../ui/ModalDialog';
 
@@ -19,6 +19,7 @@ export default function SettingsView() {
   const testApiKey = useAppStore((state) => state.testApiKey);
   const testGroqKey = useAppStore((state) => state.testGroqKey);
   const resetWorkspace = useAppStore((state) => state.resetWorkspace);
+  const exportWorkspace = useAppStore((state) => state.exportWorkspace);
   const pushToast = useAppStore((state) => state.pushToast);
 
   const [themeMode, setThemeMode] = useState(getStoredColorScheme);
@@ -48,6 +49,7 @@ export default function SettingsView() {
   const [alsoClearResume, setAlsoClearResume] = useState(false);
   const [alsoClearKey, setAlsoClearKey] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const nameId = useId();
   const expId = useId();
@@ -185,6 +187,17 @@ export default function SettingsView() {
       setTestResult({ ok: false, message: err?.response?.data?.error || err.message });
     } finally {
       setTestingKey(false);
+    }
+  };
+
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      await exportWorkspace();
+    } catch {
+      // toast already raised by the store action
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -485,6 +498,23 @@ export default function SettingsView() {
           </div>
         </section>
       </form>
+
+      {/* Data export */}
+      <section className="card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+          <div>
+            <h3 style={{ margin: '0 0 4px', fontSize: '1.05rem', fontWeight: 700 }}>Export Workspace Data</h3>
+            <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-soft)' }}>
+              Your jobs and applications live in a local SQLite database. Export writes a readable JSON snapshot of
+              both so you can back it up, diff it, or move it to another machine.
+            </p>
+          </div>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={exporting} onClick={handleExport}>
+            {exporting ? <Loader2 size={14} className="spin-animation" /> : <Download size={14} />}
+            <span>{exporting ? 'Exporting...' : 'Export JSON'}</span>
+          </button>
+        </div>
+      </section>
 
       {/* Workspace Data Reset */}
       <section className="card">

@@ -189,9 +189,8 @@ flowchart LR
    - **Binary ATS Verifier (`atsVerifier.mjs`)**: Audits compiled PDF binary streams using `pdf-parse`, scoring text layer readability (0-100 pts), validating contact integrity, and preventing multi-page overflow spills.
 
 5. **Local-First Storage & Data Sovereignty**:
-   - **Embedded SQLite Engine (`src/storage/db.mjs`)**: `better-sqlite3` database (`data/job-ops.db`) in WAL mode with indexes across companies, grades and statuses. The CLI pipeline reads and writes through it.
-   - **Atomic JSON Store (`src/utils/fileLock.mjs`)**: transactional file locking around `applications.json` and `scan-results.json`.
-   - **Storage is honest about its own shape**: the web/desktop bridge treats JSON as the read source of truth and writes SQLite as a mirror afterwards. That is deliberate dual-write, not a transaction — if the mirror write fails it is logged and the JSON stays authoritative. Treat `data/*.json` as the backup set.
+   - **SQLite is the single source of truth (`src/storage/db.mjs` for the CLI, `frontend/server/storage.mjs` for the bridge)**: `better-sqlite3` in WAL mode with indexes across companies, grades and statuses. Reads and writes both go through it.
+   - **JSON is an export artifact**: `applications.json` and `scan-results.json` are written only when you ask for them (`POST /api/export`, or the *Export Workspace Data* button in Settings). An existing snapshot is imported once on first run, then never read again — so editing those files by hand has no effect on the app.
    - **Immutable File Artifacts**: Rendered resumes and interview preparation dossiers reside strictly in local directories (`output/resumes/` and `reports/`).
 
 ---
@@ -352,7 +351,7 @@ node tracker.mjs
 - **Adversarial Posting Guard**: All incoming job descriptions and scraped postings are sanitized through `postingGuard.mjs` before being passed to LLM prompts, stripping invisible zero-width Unicode characters, hidden HTML comments, script tags, prompt-injection patterns and cross-script homoglyphs. The resulting risk score is enforced, not advisory: a posting at or above the threshold is quarantined and never reaches a provider.
 - **Subprocess Environment Sanitization**: Every subprocess — CLI runner and web/desktop bridge alike — inherits a strictly allow-listed environment (`sanitizeChildEnv`). Session signing material, encryption material and database credentials are scrubbed before any child script runs.
 - **Single-user by design**: The bridge is a local control room, not a hosted service. Mutations require a bearer token, reads on loopback are intentionally unauthenticated, and there is exactly one local user. See [SECURITY.md](./SECURITY.md) before binding it to anything other than `127.0.0.1`.
-- **Zero Cloud Storage / 100% Local**: All scan results, application histories, tailored resumes, and evaluation reports are stored locally on your machine in atomic JSON and Markdown files under `data/`, `output/`, and `reports/`.
+- **Zero Cloud Storage / 100% Local**: All scan results, application histories, tailored resumes and evaluation reports are stored locally on your machine — a WAL-mode SQLite database plus plain Markdown/PDF artifacts under `data/`, `output/` and `reports/`. JSON snapshots exist only when you export them.
 - **Bring Your Own Key (BYOK)**: All LLM evaluations and resume tailoring run directly against your personal Gemini or Groq API keys with zero telemetry or middleman servers.
 
 ---

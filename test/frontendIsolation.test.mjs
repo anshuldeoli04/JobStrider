@@ -10,6 +10,9 @@ process.env.JOBSTRIDER_TEST_WORKSPACE = "test/tmp/workspace";
 
 const { app } = await import("../frontend/server/index.js");
 const { workspaceRoot } = await import("../frontend/server/zeroApi.js");
+// SQLite (the single source of truth) holds an open handle; release it before
+// deleting the workspace directory on Windows.
+const { closeStorage } = await import("../frontend/server/storage.mjs");
 
 function startTestServer() {
   return new Promise((resolve) => {
@@ -23,6 +26,7 @@ function startTestServer() {
 
 test("Frontend Bridge Isolation: starts clean without loading root folder resume or job posts", async () => {
   // Ensure clean workspace before checking initial state
+  closeStorage();
   fs.rmSync(workspaceRoot, { recursive: true, force: true });
 
   const { server, baseUrl } = await startTestServer();

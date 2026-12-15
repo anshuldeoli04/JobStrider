@@ -784,6 +784,24 @@ export const useAppStore = create((set, get) => ({
     }
   },
 
+  exportWorkspace: async () => {
+    try {
+      const data = await api.exportWorkspace();
+      const exported = data?.exported || {};
+      get().pushToast?.({
+        type: 'success',
+        message: `Exported ${exported.applications || 0} applications and ${exported.scan_results || 0} scan results to JSON.`
+      });
+      return exported;
+    } catch (err) {
+      get().pushToast?.({
+        type: 'error',
+        message: `Export failed: ${err?.message || 'unknown error'}`
+      });
+      throw err;
+    }
+  },
+
   resetWorkspace: async (options = {}) => {
     get().startTask('Clearing workspace...');
     try {
