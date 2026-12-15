@@ -74,9 +74,13 @@
   "disabled_sources": [
     "wellfound",
     "naukri",
-    "internshala"
+    "internshala",
+    "reach_linkedin",
+    "foundit",
+    "indeed"
   ],
   "experience_years": 0,
   "experience_level": "fresher",
-  "expected_ctc_lpa": "5-10"
+  "expected_ctc_lpa": "5-10",
+  "batch_eval_size": 5
 }

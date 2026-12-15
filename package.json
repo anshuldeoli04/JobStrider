@@ -17,7 +17,8 @@
     "templates/",
     "companies.json",
     "config.example.json",
-    "cv.example.md"
+    "cv.example.md",
+    "bench/"
   ],
   "engines": {
     "node": ">=20.0.0"
@@ -25,13 +26,14 @@
   "main": "desktop/main.mjs",
   "scripts": {
     "desktop": "electron desktop/main.mjs",
-    "desktop:build": "node scripts/build-protected.mjs",
-    "desktop:build:raw": "npm run ui:build && electron-builder --win",
+    "desktop:build": "npm run ui:build && electron-builder --win",
+    "desktop:build:protected": "node scripts/build-protected.mjs",
     "start": "node scripts/start-ui.mjs",
     "ui": "node scripts/start-ui.mjs",
     "ui:build": "npm --prefix frontend run build",
     "install:browsers": "npx playwright install chromium",
     "test": "node test/runner.mjs",
+    "eval:bench": "node bench/run-bench.mjs",
     "smoke": "node test/smoke.test.mjs",
     "evaluate": "node evaluate.mjs",
     "tracker": "node tracker.mjs",

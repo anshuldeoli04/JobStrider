@@ -157,7 +157,12 @@ if (process.env.NODE_ENV !== 'test' && !process.env.DISABLE_SERVER_LISTEN) {
   server = app.listen(port, host, () => {
     console.log(`JobStrider bridge on http://${host}:${port}`);
     if (host !== '127.0.0.1' && host !== 'localhost') {
-      console.warn('WARNING: server is exposed beyond localhost. Authentication is not designed for public exposure.');
+      console.warn(
+        'WARNING: server is bound to ' + host + ', which is reachable beyond this machine.\n' +
+        'WARNING: JobStrider is a single-user local app. GET endpoints (applications,\n' +
+        'WARNING: scan results, config, usage) are intentionally unauthenticated, and all\n' +
+        'WARNING: users share one local session token. Do not expose this port.'
+      );
     }
   });
 }

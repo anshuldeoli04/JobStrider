@@ -96,6 +96,17 @@ export const PRESET_LOCATIONS = [
   'India'
 ];
 
+// Boards that scrape third-party portals instead of an official API. They are
+// opt-in: the server requires explicit consent for each run that uses them.
+export const STEALTH_BOARD_IDS = new Set([
+  'reach_linkedin',
+  'internshala',
+  'naukri',
+  'foundit',
+  'indeed',
+  'wellfound'
+]);
+
 export const JOB_BOARDS = [
   {
     id: 'greenhouse',

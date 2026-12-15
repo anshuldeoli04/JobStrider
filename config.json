@@ -75,7 +75,10 @@
   "disabled_sources": [
     "wellfound",
     "naukri",
-    "internshala"
+    "internshala",
+    "reach_linkedin",
+    "foundit",
+    "indeed"
   ],
   "experience_years": 0,
   "experience_level": "fresher",

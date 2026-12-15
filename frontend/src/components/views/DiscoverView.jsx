@@ -15,7 +15,7 @@ import {
   Zap
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { JOB_BOARDS, PRESET_LOCATIONS, PRESET_ROLES, getGradeLabel, isSafeUrl } from '../../utils/jobHelpers';
+import { JOB_BOARDS, STEALTH_BOARD_IDS, PRESET_LOCATIONS, PRESET_ROLES, getGradeLabel, isSafeUrl } from '../../utils/jobHelpers';
 
 const GRADE_WEIGHT = Object.freeze({ A: 5, B: 4, C: 3, D: 2, F: 1 });
 
@@ -49,6 +49,9 @@ export default function DiscoverView() {
   const [sortBy, setSortBy] = useState('grade_desc'); // 'grade_desc' | 'grade_asc' | 'company'
   const [page, setPage] = useState(1);
   const [isStartingScan, setIsStartingScan] = useState(false);
+  // Stealth/browser sources scrape third-party portals; the server refuses to
+  // run them unless the user opts in for that run.
+  const [stealthConsent, setStealthConsent] = useState(false);
 
   const roleInputId = useId();
   const cityInputId = useId();
@@ -119,7 +122,8 @@ export default function DiscoverView() {
         mode,
         sources: selectedSources,
         keywords: roles.join(', '),
-        limit: 10
+        limit: 10,
+        consentStealth: stealthConsent
       });
     } finally {
       setIsStartingScan(false);
@@ -394,6 +398,11 @@ export default function DiscoverView() {
                             (Agent Reach • Direct & Fast)
                           </span>
                         )}
+                        {STEALTH_BOARD_IDS.has(board.id) && (
+                          <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--warning, #d97706)' }}>
+                            {' '}• BETA
+                          </span>
+                        )}
                       </div>
                       <div style={{ fontSize: '0.78rem', color: 'var(--text-soft)' }}>{board.description}</div>
                     </div>
@@ -401,6 +410,36 @@ export default function DiscoverView() {
                 );
               })}
             </div>
+
+            {selectedSources.some((id) => STEALTH_BOARD_IDS.has(id)) && (
+              <div
+                style={{
+                  marginTop: 14,
+                  padding: '11px 13px',
+                  borderRadius: 10,
+                  border: '1px solid var(--warning, #d97706)',
+                  background: 'rgba(217, 119, 6, 0.08)',
+                  display: 'flex',
+                  gap: 10,
+                  alignItems: 'flex-start'
+                }}
+              >
+                <input
+                  id="stealth-consent"
+                  type="checkbox"
+                  checked={stealthConsent}
+                  onChange={(e) => setStealthConsent(e.target.checked)}
+                  style={{ marginTop: 3, width: 17, height: 17, flex: 'none' }}
+                />
+                <label htmlFor="stealth-consent" style={{ fontSize: '0.8rem', lineHeight: 1.45 }}>
+                  <strong>Power User • BETA.</strong> The selected sources scrape job portals directly instead of
+                  using an official board API. That may conflict with a portal&apos;s terms of service or robots.txt,
+                  and the portal can change its markup at any time. You are responsible for compliance. Tick this box
+                  to allow it for this search. The official ATS boards (Greenhouse, Lever, Ashby, FreeHire) never need
+                  this.
+                </label>
+              </div>
+            )}
           </fieldset>
 
           {/* Action buttons */}

@@ -6,6 +6,18 @@ import { sanitizePosting } from "../src/security/postingGuard.mjs";
 
 const PROFILE_CACHE_FILE = getDataFilePath("cv-profile.json");
 
+// Character budgets for untrusted job-description text sent to a model.
+// Job postings routinely put the requirements/skills section after the intro, so
+// budget too low and the model literally never sees the qualifying criteria.
+// scan-evaluate.mjs stores up to 3000 chars of cleaned JD content, so the scan
+// budget matches that ceiling.
+export const JD_CHAR_BUDGETS = Object.freeze({
+  preScreen: 2000,
+  scan: 3000,
+  secondOpinion: 3000,
+  deep: 6000,
+});
+
 export function parseCompactCV(cvText) {
   if (!cvText || typeof cvText !== "string") return "";
 
@@ -121,7 +133,9 @@ export function getCompactCVProfile(cvText) {
 
 export function buildPreScreenPrompt(job, cvCompact, experienceProfile) {
   const minYearsFact = job.min_experience_years != null ? `Minimum experience required: ${job.min_experience_years} years` : null;
-  const sanitizedContent = job.content ? sanitizePosting(String(job.content).slice(0, 600)).cleanedText : null;
+  const sanitizedContent = job.content
+    ? sanitizePosting(String(job.content).slice(0, JD_CHAR_BUDGETS.preScreen)).cleanedText
+    : null;
   const jobSnippet = [
     `Company: ${job.company ? sanitizePosting(job.company).cleanedText : "Not specified"}`,
     `Role: ${job.role ? sanitizePosting(job.role).cleanedText : "Software Role"}`,
@@ -159,7 +173,9 @@ Respond ONLY with valid JSON:
 }
 
 export function buildSecondOpinionPrompt(jobDescription, cvCompact, experienceProfile, primaryResult) {
-  const sanitizedJd = sanitizePosting(String(jobDescription || "").slice(0, 1200)).cleanedText;
+  const sanitizedJd = sanitizePosting(
+    String(jobDescription || "").slice(0, JD_CHAR_BUDGETS.secondOpinion)
+  ).cleanedText;
   return `You are a second-opinion tech recruiter auditing a borderline job grade.
 
 CANDIDATE PROFILE:
@@ -204,7 +220,11 @@ function formatCandidatePreferences(preferences = {}) {
 
 export function buildScanEvaluationPrompt(job, cvCompact, experienceProfile, preferences = {}) {
   const minYearsFact = job.min_experience_years != null ? `Minimum experience required: ${job.min_experience_years} years` : null;
-  const sanitizedContent = job.content ? sanitizePosting(String(job.content).slice(0, 800)).cleanedText : null;
+  // Rev: was slice(0, 800) — dropped the requirements section entirely and made
+  // fit scores and gaps generic. Budget now matches stored JD length.
+  const sanitizedContent = job.content
+    ? sanitizePosting(String(job.content).slice(0, JD_CHAR_BUDGETS.scan)).cleanedText
+    : null;
   const jobSnippet = [
     `Company: ${job.company ? sanitizePosting(job.company).cleanedText : "Not specified"}`,
     `Role: ${job.role ? sanitizePosting(job.role).cleanedText : "Software Role"}`,

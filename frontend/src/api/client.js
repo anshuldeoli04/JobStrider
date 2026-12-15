@@ -82,6 +82,8 @@ export const api = {
   stopEvaluate: () => http.post('/evaluate/stop').then((res) => res.data),
   runResume: (payload) => http.post('/resume', payload).then((res) => res.data),
   resetWorkspace: (payload) => http.post('/workspace/reset', payload).then((res) => res.data),
+  exportWorkspace: () => http.post('/export').then((res) => res.data),
+  getStorageInfo: () => http.get('/storage').then((res) => res.data),
   getOpsHealth: () => http.get('/ops/health').then((res) => res.data),
   getAtsReport: (id) => http.get(`/applications/${id}/ats-report`).then((res) => res.data),
   generateInterviewPrep: (id) => http.post(`/applications/${id}/interview-prep`).then((res) => res.data),
