@@ -950,6 +950,11 @@ async function main() {
       jobKeyFn: batchKey,
       budgetMs: evalBudgetMs,
       startedAt: evalStartedAt,
+      // Batching needs the description up front; evaluateJob() would otherwise
+      // fetch it lazily, after the grouping decision has already been made.
+      prepareJob: async (job) => {
+        await ensureJobContent(job);
+      },
     });
     if (batchCache.size > 0) {
       console.log(`[Batch] ${batchCache.size} job(s) pre-scored in ${Math.ceil(batchCache.size / 5)} call(s).`);

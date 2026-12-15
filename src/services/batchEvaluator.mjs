@@ -168,16 +168,66 @@ export async function preEvaluateBatches({
   onLog = logLLM,
   budgetMs = 0,
   startedAt = Date.now(),
+  prepareJob = null,
+  llmCall = callLLM,
 } = {}) {
   const resolvedSize = batchSize == null ? resolveBatchSize(config) : batchSize;
   const results = new Map();
-  if (resolvedSize < 2 || jobs.length < 2) return results;
+  if (resolvedSize < 2 || jobs.length < 2) {
+    if (jobs.length >= 2) onLog(`[Batch] Off (batch size ${resolvedSize}).`);
+    return results;
+  }
+
+  // Job content is normally fetched lazily inside evaluateJob(). Batching needs
+  // it before grouping, otherwise every job looks description-less and nothing
+  // ever batches.
+  if (typeof prepareJob === "function") {
+    let prepared = 0;
+    for (const job of jobs) {
+      if (budgetMs > 0 && Date.now() - startedAt >= budgetMs) break;
+      try {
+        await prepareJob(job);
+      } catch (err) {
+        onLog(`[Batch] Content fetch failed for ${job.company || "?"}: ${String(err?.message || err).slice(0, 80)}`);
+      }
+    }
+    for (const job of jobs) {
+      if (isBatchable(job, isQuarantined)) prepared += 1;
+    }
+    onLog(`[Batch] ${prepared}/${jobs.length} job(s) have usable content after fetching.`);
+  }
+
+  let skippedShort = 0;
+  let skippedQuarantined = 0;
 
   const candidates = jobs
     .map((job, position) => ({ job, position, key: jobKeyFn ? jobKeyFn(job) : String(position) }))
-    .filter(({ job }) => isBatchable(job, isQuarantined));
+    .filter(({ job }) => {
+      const content = typeof job.content === "string" ? job.content.trim() : "";
+      if (content.length < 150) {
+        skippedShort += 1;
+        return false;
+      }
+      if (isQuarantined(job)) {
+        skippedQuarantined += 1;
+        return false;
+      }
+      return true;
+    });
 
-  if (candidates.length < 2) return results;
+  if (candidates.length < 2) {
+    onLog(
+      `[Batch] Off: only ${candidates.length} batchable job(s) ` +
+        `(${skippedShort} without a usable description, ${skippedQuarantined} quarantined).`
+    );
+    return results;
+  }
+
+  onLog(
+    `[Batch] Grouping ${candidates.length} job(s) into groups of ${resolvedSize} ` +
+      `(${skippedShort} skipped: no description, ${skippedQuarantined} skipped: quarantined).`
+  );
+
 
   const groups = chunk(candidates, resolvedSize);
 
@@ -193,7 +243,7 @@ export async function preEvaluateBatches({
         config
       );
 
-      const response = await callLLM(
+      const response = await llmCall(
         "score_job",
         [
           { role: "system", content: "You evaluate Indian tech job fit and return valid JSON only." },
