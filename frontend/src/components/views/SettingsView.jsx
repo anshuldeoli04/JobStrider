@@ -174,6 +174,33 @@ export default function SettingsView() {
     }
   };
 
+  // One-click path for a first-time user: paste the key, we verify it against
+  // the provider and save it in the same step.
+  const handleVerifyAndSaveKey = async () => {
+    const key = newApiKey.trim();
+    if (!key) {
+      setTestResult({ ok: false, message: 'Paste your Gemini key first (step 2 above).' });
+      return;
+    }
+    setTestingKey(true);
+    setTestResult(null);
+    try {
+      const res = await testApiKey({ api_key: key, gemini_model: geminiModel });
+      await saveConfig({ gemini_api_key: key, gemini_model: geminiModel });
+      setNewApiKey('');
+      setTestResult({ ok: true, message: `Key verified and saved (${res.sample || 'OK'})` });
+      pushToast?.({
+        type: 'success',
+        title: 'Gemini connected',
+        message: 'Your key is verified and saved. You can start scoring jobs.'
+      });
+    } catch (err) {
+      setTestResult({ ok: false, message: err?.response?.data?.error || err.message });
+    } finally {
+      setTestingKey(false);
+    }
+  };
+
   const handleTestKey = async () => {
     setTestingKey(true);
     setTestResult(null);
@@ -349,6 +376,28 @@ export default function SettingsView() {
                 onChange={(e) => setNewApiKey(e.target.value)}
                 style={{ fontFamily: 'var(--font-mono)' }}
               />
+              <div
+                style={{
+                  marginTop: 8,
+                  fontSize: '0.79rem',
+                  color: 'var(--text-soft)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4
+                }}
+              >
+                <span>
+                  <strong>1.</strong> Open{' '}
+                  <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">
+                    Google AI Studio
+                  </a>{' '}
+                  (free tier, no card) &nbsp;→&nbsp; <strong>2.</strong> Create API key &nbsp;→&nbsp;{' '}
+                  <strong>3.</strong> Paste it above and press <em>Verify &amp; Save</em>.
+                </span>
+                <span style={{ color: 'var(--text-muted)' }}>
+                  Keys are stored only on this machine and sent straight to Google from here.
+                </span>
+              </div>
             </div>
 
             <div className="field-group">
@@ -373,6 +422,16 @@ export default function SettingsView() {
           </div>
 
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', paddingTop: 10 }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleVerifyAndSaveKey}
+              disabled={testingKey || !newApiKey.trim()}
+              title={!newApiKey.trim() ? 'Paste a key first' : 'Verify against Google and save it'}
+            >
+              {testingKey ? <Loader2 size={15} className="spin-animation" /> : <CheckCircle2 size={15} />}
+              <span>{testingKey ? 'Verifying...' : 'Verify & Save Key'}</span>
+            </button>
             <button type="button" className="btn btn-secondary" onClick={handleTestKey} disabled={testingKey}>
               {testingKey ? <Loader2 size={15} className="spin-animation" /> : null}
               <span>{testingKey ? 'Testing...' : 'Test Connection'}</span>
