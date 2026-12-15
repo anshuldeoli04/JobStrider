@@ -8,15 +8,16 @@ import {
 
 export { logLLM };
 
+// Only list tasks that are actually called somewhere. Dead entries make model
+// routing changes look riskier than they are: adding a task here implies a
+// feature exists. `compress_jd` is intentionally kept and asserted by
+// test/groqRouting.test.mjs.
 export const TASK_ROUTING = {
   score_job: "gemini",
   tailor_resume: "gemini",
   score_report: "gemini",
   pre_screen_job: "groq",
   compress_jd: "groq",
-  cover_letter: "groq",
-  extract_skills: "groq",
-  summarize_jd: "groq",
   interview_prep: "groq",
 };
 
@@ -249,8 +250,8 @@ export async function callLLM(taskType, messages, options = {}) {
       process.env.ALLOW_GROQ_SCORING_FALLBACK === "true"
   );
   // N-2: Default allowGroqFallback to false for score_job unless explicitly opted in;
-  // Groq-routed tasks (pre_screen_job, compress_jd, interview_prep, cover_letter,
-  // extract_skills, summarize_jd) never silently fall back to Gemini unless allowGeminiFallback === true.
+  // Groq-routed tasks (pre_screen_job, compress_jd, interview_prep) never silently
+  // fall back to Gemini unless allowGeminiFallback === true.
   const allowGroqFallback =
     options.allowGroqFallback ?? (taskType === "score_job" ? groqScoringOptIn : true);
   const allowGeminiFallback = options.allowGeminiFallback === true;
