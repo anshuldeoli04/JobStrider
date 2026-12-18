@@ -1,6 +1,6 @@
 {
   "name": "jobstrider",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "private": true,
   "type": "module",
   "description": "Autonomous AI job pipeline for scanning, evaluating, and tailoring applications for early-career software roles.",
