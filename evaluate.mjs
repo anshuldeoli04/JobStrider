@@ -195,7 +195,20 @@ async function main() {
   logger.info("        JobStrider Job Evaluator (Gemini 2.5 Flash Free)");
   logger.info("============================================================\n");
 
-  const config = loadConfig();
+  const config = loadConfig({ requireApiKey: false });
+  const hasGeminiKey = Boolean(
+    config.gemini_api_key && !/YOUR_GEMINI_API_KEY/i.test(config.gemini_api_key)
+  );
+  const allowGroqScoring = Boolean(
+    (config.allow_groq_scoring_fallback || process.env.ALLOW_GROQ_SCORING_FALLBACK === "true") &&
+      hasGroqConfigured({ config })
+  );
+  if (!hasGeminiKey && !allowGroqScoring) {
+    logger.error(
+      "Gemini API key missing. Add GEMINI_API_KEY to .env (or enable Groq scoring fallback with GROQ_API_KEY)."
+    );
+    process.exit(1);
+  }
   backupIfNeeded();
   const experienceProfile = getExperienceProfile(config);
   let cv = "";
@@ -223,20 +236,29 @@ async function main() {
     jd = await getMultilineInput("\n");
   }
 
+  let urlReadError = "";
   if ((!jd || jd.trim().length < 50) && urlArg) {
     try {
-      logger.info(`Fetching job posting via Agent Reach from ${urlArg}...`);
+      logger.info(`Fetching job posting from ${urlArg}...`);
       const { readJobWithAgentReach } = await import("./src/services/deepJobReader.mjs");
       const deepRead = await readJobWithAgentReach(urlArg);
       if (deepRead.ok && deepRead.content && deepRead.content.length >= 50) {
         jd = `${deepRead.title ? `Title: ${deepRead.title}\n` : ""}${deepRead.content}`;
-        logger.info(`✔ Retrieved job description via Agent Reach (${jd.length} chars).`);
+        const viaLabel = deepRead.source === "fetch_fallback" ? "direct fetch" : "Agent Reach";
+        logger.info(`✔ Retrieved job description via ${viaLabel} (${jd.length} chars).`);
+      } else {
+        urlReadError = deepRead?.error || "Retrieved job description was too short or empty.";
+        logger.error(`Failed to read job posting from URL: ${urlReadError}`);
       }
-    } catch {}
+    } catch (err) {
+      urlReadError = err?.message || String(err);
+      logger.error(`Failed to read job posting from URL: ${urlReadError}`);
+    }
   }
 
   if (!jd || jd.trim().length < 50) {
-    logger.error("Job description is too short. Please provide the full job description.");
+    const suffix = urlReadError ? ` (${urlReadError})` : "";
+    logger.error(`Job description is too short. Please provide the full job description.${suffix}`);
     process.exit(1);
   }
 

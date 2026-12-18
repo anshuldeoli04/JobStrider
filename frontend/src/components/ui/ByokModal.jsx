@@ -70,23 +70,24 @@ export default function ByokModal() {
     e.preventDefault();
     const keyToSave = keyInput.trim();
     if (!keyToSave && !hasExistingKey) {
-      pushToast({ type: 'error', title: 'API key required', message: 'Paste your free Google AI Studio key first.' });
+      setTestStatus({ state: 'error', message: 'Paste your free Google AI Studio key first.' });
       return;
     }
 
     setSaving(true);
     try {
       if (keyToSave) {
+        setTestStatus({ state: 'testing', message: 'Verifying Gemini API key...' });
+        await testApiKey({ api_key: keyToSave, gemini_model: model });
         await updateApiKey({ key: keyToSave, model });
       } else {
         await useAppStore.getState().saveConfig({ gemini_model: model });
       }
       close();
     } catch (err) {
-      pushToast({
-        type: 'error',
-        title: 'Could not save key',
-        message: err?.response?.data?.error || err.message
+      setTestStatus({
+        state: 'error',
+        message: err?.response?.data?.error || err.message || 'Verification failed. Please check your key.'
       });
     } finally {
       setSaving(false);

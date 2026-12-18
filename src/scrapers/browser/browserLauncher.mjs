@@ -18,14 +18,29 @@ export async function createStealthBrowser({ headless = true } = {}) {
   const sandboxArgs = shouldDisableBrowserSandbox()
     ? ["--no-sandbox", "--disable-setuid-sandbox"]
     : [];
-  const browser = await chromium.launch({
-    headless,
-    args: [
-      ...sandboxArgs,
-      "--disable-blink-features=AutomationControlled",
-    ],
-  });
-  return { browser };
+  const baseArgs = [
+    ...sandboxArgs,
+    "--disable-blink-features=AutomationControlled",
+  ];
+  const attempts = [
+    { label: "Playwright Chromium", options: { headless, args: baseArgs } },
+    { label: "Microsoft Edge", options: { channel: "msedge", headless, args: baseArgs } },
+    { label: "Google Chrome", options: { channel: "chrome", headless, args: baseArgs } },
+  ];
+
+  const errors = [];
+  for (const attempt of attempts) {
+    try {
+      const browser = await chromium.launch(attempt.options);
+      return { browser };
+    } catch (error) {
+      errors.push(`${attempt.label}: ${error.message}`);
+    }
+  }
+
+  throw new Error(
+    `Unable to launch Chromium, Microsoft Edge, or Google Chrome. Install Playwright Chromium ("npx playwright install chromium") or install Edge/Chrome. Details: ${errors.join(" | ")}`
+  );
 }
 
 export async function createStealthBrowserFromExisting(browser) {

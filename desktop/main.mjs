@@ -25,7 +25,9 @@ try {
   if (fs.existsSync(lockfile)) fs.unlinkSync(lockfile);
 } catch {}
 
-process.env.JOBSTRIDER_TEST_WORKSPACE = workspaceDir;
+if (!process.env.JOBSTRIDER_TEST_WORKSPACE) {
+  process.env.JOBSTRIDER_TEST_WORKSPACE = workspaceDir;
+}
 process.env.HOST = '127.0.0.1';
 
 const DEFAULT_DESKTOP_PORT = 3847;

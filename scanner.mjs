@@ -80,7 +80,7 @@ export function saveScanResults(results) {
 
 export function resolveActiveSources(config = {}, sourcesArg = "") {
   const allKnownSources = ["greenhouse", "lever", "ashby", "careers_page", "internshala", "naukri", "wellfound"];
-  const disabledSources = new Set((config.disabled_sources || ["wellfound", "naukri", "internshala"]).map((s) => s.toLowerCase()));
+  const disabledSources = new Set((config.disabled_sources || ["wellfound", "naukri", "internshala", "careers_page"]).map((s) => s.toLowerCase()));
   let sources = allKnownSources.filter((s) => !disabledSources.has(s));
   if (sourcesArg) {
     sources = String(sourcesArg).split(",").map((s) => s.trim()).filter(Boolean);
@@ -123,11 +123,29 @@ async function runScrapers(sources, companies, keywords, config, experienceProfi
     allResults.push(...batch);
   };
 
-  const needsBrowser = sources.some((s) => ["careers_page", "internshala", "naukri", "wellfound"].includes(s));
+  const BROWSER_ONLY_SOURCES = new Set(["careers_page", "internshala", "naukri", "wellfound"]);
+  const browserSources = sources.filter((s) => BROWSER_ONLY_SOURCES.has(s));
+  const nonBrowserSources = sources.filter((s) => !BROWSER_ONLY_SOURCES.has(s));
   let sharedBrowser = null;
-  if (needsBrowser) {
-    const launched = await createStealthBrowser({ headless });
-    sharedBrowser = launched.browser;
+  if (browserSources.length > 0) {
+    try {
+      const launched = await createStealthBrowser({ headless });
+      sharedBrowser = launched.browser;
+    } catch (err) {
+      if (nonBrowserSources.length === 0) {
+        throw new Error(
+          `Browser launch failed and all selected sources (${browserSources.join(", ")}) require a browser: ${err.message}`
+        );
+      }
+      logger.warn(
+        `[WARN] Browser launch failed (${err.message}). Skipping browser-only sources (${browserSources.join(", ")}) and continuing with ATS/API sources (${nonBrowserSources.join(", ")}).`
+      );
+      for (const src of browserSources) {
+        rawBySource[src] = 0;
+        filteredBySource[src] = 0;
+        healthBySource[src] = HEALTH.SKIPPED;
+      }
+    }
   }
 
   try {
@@ -152,16 +170,16 @@ async function runScrapers(sources, companies, keywords, config, experienceProfi
     if (sources.includes("indeed") || sources.includes("reach_indeed")) {
       recordSourceBatch("indeed", await new AgentReachScraper("indeed").scan(keywords, config, experienceProfile));
     }
-    if (sources.includes("careers_page")) {
+    if (sharedBrowser && sources.includes("careers_page")) {
       recordSourceBatch("careers_page", await new CareersPageScraper().scan(sharedBrowser, companies, keywords, config, experienceProfile));
     }
-    if (sources.includes("internshala")) {
+    if (sharedBrowser && sources.includes("internshala")) {
       recordSourceBatch("internshala", await new InternshalaScraper().scan(sharedBrowser, keywords, experienceProfile, config));
     }
-    if (sources.includes("naukri")) {
+    if (sharedBrowser && sources.includes("naukri")) {
       recordSourceBatch("naukri", await new NaukriScraper().scan(sharedBrowser, keywords, experienceProfile, config));
     }
-    if (sources.includes("wellfound")) {
+    if (sharedBrowser && sources.includes("wellfound")) {
       recordSourceBatch("wellfound", await new WellfoundScraper().scan(sharedBrowser, keywords, experienceProfile, config));
     }
   } finally {

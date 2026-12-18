@@ -72,9 +72,12 @@ Options:
 
     logger.info("1. Running scanner across configured sources...");
     const scannerCode = await runManagedScript("scanner.mjs", scannerArgs);
+    if (scannerCode === 1) {
+      throw new Error(`scanner.mjs failed with exit code ${scannerCode}`);
+    }
     if (scannerCode !== 0) {
       failures.push(`scanner.mjs exited with code ${scannerCode}`);
-      logger.warn("Scanner reported warnings, proceeding with existing pending jobs.");
+      logger.error(`Scanner exited with code ${scannerCode}; continuing with available jobs and reporting failure.`);
     }
   } else {
     logger.info("1. Scanner step skipped (--skip-scan).");
@@ -230,6 +233,9 @@ Options:
     logger.info("Pipeline paused due to provider quota limits. Run again tomorrow or switch keys.\n");
     return { ok: true, quotaExhausted: true };
   }
+  if (failures.length > 0) {
+    return { ok: false, exitCode: 1, failures };
+  }
   return { ok: true };
 }
 
@@ -242,6 +248,7 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]).toLowerCase() ==
 if (isMain) {
   main().then((result) => {
     if (result?.quotaExhausted) process.exit(2);
+    if (result && result.ok === false) process.exit(result.exitCode || 1);
     process.exit(0);
   }).catch((error) => {
     logger.error(`AutoFlow failed: ${error.message}`);

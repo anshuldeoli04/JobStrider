@@ -18,6 +18,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { JOB_BOARDS, STEALTH_BOARD_IDS, PRESET_LOCATIONS, PRESET_ROLES, getGradeLabel, isSafeUrl } from '../../utils/jobHelpers';
 
 const GRADE_WEIGHT = Object.freeze({ A: 5, B: 4, C: 3, D: 2, F: 1 });
+const DEFAULT_DISABLED_SOURCES = ['wellfound', 'naukri', 'internshala', 'careers_page'];
 
 export default function DiscoverView() {
   const config = useAppStore((state) => state.config);
@@ -41,7 +42,10 @@ export default function DiscoverView() {
   const [customRole, setCustomRole] = useState('');
   const [customCity, setCustomCity] = useState('');
   const [selectedSources, setSelectedSources] = useState(() => {
-    const disabled = new Set((config?.disabled_sources || []).map((s) => s.toLowerCase()));
+    const disabledList = Array.isArray(config?.disabled_sources)
+      ? config.disabled_sources
+      : DEFAULT_DISABLED_SOURCES;
+    const disabled = new Set(disabledList.map((s) => s.toLowerCase()));
     return JOB_BOARDS.map((b) => b.id).filter((id) => !disabled.has(id));
   });
   const [filterText, setFilterText] = useState('');

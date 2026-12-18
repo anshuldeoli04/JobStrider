@@ -45,6 +45,7 @@ const reportsDir = path.join(workspaceRoot, 'reports');
 const appsFile = path.join(dataDir, 'applications.json');
 const scanFile = path.join(dataDir, 'scan-results.json');
 const usageFile = path.join(dataDir, 'usage.json');
+const breakerFile = path.join(dataDir, 'breaker.json');
 const dbFile = path.join(dataDir, 'job-ops.db');
 
 const STARTER_DEFAULTS = {
@@ -58,7 +59,7 @@ const STARTER_DEFAULTS = {
   expected_ctc_lpa: '',
   target_roles: ['Software Engineer', 'Frontend Developer', 'Backend Developer', 'Full Stack Developer'],
   target_locations: ['Remote', 'Bengaluru', 'Hyderabad', 'Pune', 'Delhi NCR'],
-  disabled_sources: ['wellfound', 'naukri', 'internshala', 'reach_linkedin', 'foundit', 'indeed']
+  disabled_sources: ['wellfound', 'naukri', 'internshala', 'reach_linkedin', 'foundit', 'indeed', 'careers_page']
 };
 
 function ensureWorkspaceDirs() {
@@ -572,6 +573,24 @@ router.post('/config/test-key', async (req, res) => {
   }
 });
 
+function clearBreakerProviders(providers) {
+  try {
+    if (!fs.existsSync(breakerFile)) return;
+    const state = readJsonSafe(breakerFile, {});
+    if (!state || typeof state !== 'object') return;
+    let changed = false;
+    for (const provider of providers) {
+      if (state[provider] && (state[provider].until > 0 || state[provider].why)) {
+        state[provider] = { until: 0, why: '' };
+        changed = true;
+      }
+    }
+    if (changed) {
+      writeJsonAtomic(breakerFile, state);
+    }
+  } catch {}
+}
+
 router.post('/config/update-key', (req, res) => {
   try {
     const { key, gemini_api_key, model, gemini_model, groq_api_key, groq_model } = req.body || {};
@@ -592,6 +611,7 @@ router.post('/config/update-key', (req, res) => {
     if (typeof groq_api_key === 'string') updates.GROQ_API_KEY = groq_api_key.replace(/[\r\n\0]+/g, '').trim();
     if (typeof groq_model === 'string' && groq_model.trim()) updates.GROQ_MODEL = groq_model.trim();
     saveEnvKeys(updates);
+    clearBreakerProviders(updates.GROQ_API_KEY !== undefined ? ['gemini', 'groq'] : ['gemini']);
     res.json({ ok: true, message: 'AI key saved and ready.', config: buildConfigPayload() });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -643,6 +663,7 @@ router.post('/config/update-groq-key', (req, res) => {
       updates.GROQ_MODEL = groq_model.trim();
     }
     saveEnvKeys(updates);
+    clearBreakerProviders(['groq']);
     res.json({ ok: true, message: 'Groq key saved and ready.', config: buildConfigPayload() });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -695,6 +716,12 @@ router.post('/config', (req, res) => {
     if (typeof groq_model === 'string' && groq_model.trim()) envUpdates.GROQ_MODEL = groq_model.trim();
     if (Object.keys(envUpdates).length > 0) {
       saveEnvKeys(envUpdates);
+      const providersToClear = [];
+      if ('GEMINI_API_KEY' in envUpdates) providersToClear.push('gemini');
+      if ('GROQ_API_KEY' in envUpdates) providersToClear.push('groq');
+      if (providersToClear.length > 0) {
+        clearBreakerProviders(providersToClear);
+      }
     }
 
     const currentConfig = readJsonSafe(configFile, {});
@@ -768,9 +795,11 @@ router.post('/config/cv-pdf', async (req, res) => {
         error: parseErr?.message || 'Invalid or corrupted PDF file.'
       });
     }
-    if (!extractedText || extractedText.length < 40) {
+    if (!extractedText || extractedText.length < 200) {
       return res.status(400).json({
-        error: 'Could not read enough text from this PDF (it may be a scanned image). Try pasting your resume text instead.'
+        error: !extractedText || extractedText.length < 40
+          ? 'Could not read enough text from this PDF (it may be a scanned image). Try pasting your resume text instead.'
+          : `Extracted resume text is too short (${extractedText.length} characters; minimum 200 required). Try pasting your full resume text instead.`
       });
     }
     ensureWorkspaceDirs();
@@ -779,9 +808,7 @@ router.post('/config/cv-pdf', async (req, res) => {
     res.json({
       ok: true,
       charCount: extractedText.length,
-      warning: extractedText.length < 200
-        ? 'Extracted resume text is short (<200 characters). Add more details in Edit Resume so AI scoring works reliably.'
-        : null,
+      warning: null,
       cv_content: extractedText,
       config
     });
@@ -930,6 +957,9 @@ router.post('/applications/:id/interview-prep', (req, res) => {
   const cfg = buildConfigPayload();
   if (!cfg.has_cv) {
     return res.status(400).json({ error: 'Please upload or paste your resume first.' });
+  }
+  if (!cfg.has_key && !cfg.has_groq_key) {
+    return res.status(400).json({ error: 'Please connect an AI API key first.' });
   }
   if (!cfg.has_key && !cfg.has_groq_key) {
     return res.status(400).json({ error: 'Please connect an AI API key first.' });
@@ -1305,7 +1335,8 @@ router.post('/evaluate', async (req, res) => {
   if (!cfg.has_cv) {
     return res.status(400).json({ error: 'Please upload or paste your resume first before checking a job.' });
   }
-  if (!cfg.has_key) {
+  const hasScoringKey = cfg.has_key || (cfg.allow_groq_scoring_fallback && cfg.has_groq_key);
+  if (!hasScoringKey) {
     return res.status(400).json({ error: 'Please connect your free Google Gemini key first to run AI matching.' });
   }
 
@@ -1657,6 +1688,9 @@ router.post('/resume', (req, res) => {
   if (!cfg.has_cv) {
     return res.status(400).json({ error: 'Please upload or paste your resume first.' });
   }
+  if (!cfg.has_key && !cfg.has_groq_key) {
+    return res.status(400).json({ error: 'Please connect an AI API key first.' });
+  }
 
   stream.status = 'running';
   stream.cancelled = false;
@@ -1745,6 +1779,7 @@ router.post('/resume', (req, res) => {
         file: resumePdf ? resumePdf.replace(/^\/files\//, '') : null,
         resume_pdf: resumePdf,
         resume_html: resumeHtml,
+        ats_score: parsed.ats_score ?? null,
         changes_made: parsed.changes_made || [],
         keywords_injected: parsed.keywords_injected || [],
         applications: loadAppsFromWorkspace(),

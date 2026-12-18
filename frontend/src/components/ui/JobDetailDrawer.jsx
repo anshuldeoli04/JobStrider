@@ -89,6 +89,27 @@ export default function JobDetailDrawer() {
     setPrepLoading(true);
     try {
       const res = await api.generateInterviewPrep(job.id);
+      if (Array.isArray(res?.applications)) {
+        const nextApps = res.applications;
+        const updatedJob = nextApps.find((item) => String(item.id) === String(job.id));
+        useAppStore.setState((state) => ({
+          applications: nextApps,
+          selectedJob:
+            state.selectedJob && String(state.selectedJob.id) === String(job.id)
+              ? updatedJob || (res.prepData ? { ...state.selectedJob, interview_prep: res.prepData } : state.selectedJob)
+              : state.selectedJob
+        }));
+      } else if (res?.prepData) {
+        useAppStore.setState((state) => ({
+          applications: state.applications.map((item) =>
+            String(item.id) === String(job.id) ? { ...item, interview_prep: res.prepData } : item
+          ),
+          selectedJob:
+            state.selectedJob && String(state.selectedJob.id) === String(job.id)
+              ? { ...state.selectedJob, interview_prep: res.prepData }
+              : state.selectedJob
+        }));
+      }
       if (res?.prepData) {
         setGeneratedPrep(res.prepData);
         pushToast({ type: 'success', title: 'Interview prep ready', message: 'Generated STAR stories and technical questions.' });

@@ -321,16 +321,36 @@ export const useAppStore = create((set, get) => ({
     get().startTask('Reading your PDF resume...');
     try {
       const data = await api.uploadCvPdf(file);
+      if (data?.error || data?.ok === false) {
+        get().pushToast({
+          type: 'error',
+          title: 'Could not read PDF',
+          message: data?.error || 'Could not extract resume text from this PDF.'
+        });
+        return data;
+      }
       const setupStatus = await api.getSetupStatus().catch(() => get().setupStatus);
       set((state) => ({
-        config: data.config || { ...state.config, cv_content: data.cv_content, has_cv: true },
+        config: data.config || {
+          ...state.config,
+          cv_content: data.cv_content,
+          has_cv: Boolean(data.cv_content && data.cv_content.length >= 200)
+        },
         setupStatus
       }));
-      get().pushToast({
-        type: 'success',
-        title: 'Resume uploaded',
-        message: 'Extracted text from your PDF resume cleanly.'
-      });
+      if (data?.warning) {
+        get().pushToast({
+          type: 'warning',
+          title: 'Resume needs more details',
+          message: data.warning
+        });
+      } else {
+        get().pushToast({
+          type: 'success',
+          title: 'Resume uploaded',
+          message: 'Extracted text from your PDF resume cleanly.'
+        });
+      }
       return data;
     } finally {
       get().endTask();

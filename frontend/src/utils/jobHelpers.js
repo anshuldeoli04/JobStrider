@@ -141,7 +141,7 @@ export const JOB_BOARDS = [
   {
     id: 'careers_page',
     label: 'Company Career Pages',
-    group: 'fast',
+    group: 'browser',
     description: 'Direct engineering portals'
   },
   {

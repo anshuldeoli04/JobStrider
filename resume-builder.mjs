@@ -421,7 +421,7 @@ function parseFallbackExperience(cv) {
 
 function buildFallbackResumeData(cv, jobContext) {
   const lines = cv.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const headingNameLine = lines.find((line) => /^#\s+[^#]/.test(line));
+  const headingNameLine = lines.find((line) => /^#{1,2}\s+[^#]/.test(line));
   const plainNameLine = lines.find(
     (line) =>
       !line.startsWith("#") &&

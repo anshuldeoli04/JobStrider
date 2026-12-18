@@ -44,7 +44,15 @@ async function main() {
     console.log("============================================================\n");
   }
 
-  const config = loadConfig();
+  const config = loadConfig({ requireApiKey: false });
+  const hasGeminiKey = Boolean(
+    config.gemini_api_key && !/YOUR_GEMINI_API_KEY/i.test(config.gemini_api_key)
+  );
+  const hasGroqKey = hasGroqConfigured({ config });
+  if (!hasGeminiKey && !hasGroqKey) {
+    console.error("[ERROR] No LLM API key configured. Add GEMINI_API_KEY or GROQ_API_KEY to .env.");
+    process.exit(1);
+  }
   const cvText = loadCVWithCache();
   const applications = loadApplications();
 

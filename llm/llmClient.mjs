@@ -61,6 +61,32 @@ export function getProviderHealth() {
   return { ...providerHealth };
 }
 
+export function resetProviderBreaker(provider) {
+  const targets =
+    !provider || String(provider).trim().toLowerCase() === "all"
+      ? ["gemini", "groq"]
+      : [String(provider).trim().toLowerCase()];
+
+  const validTargets = targets.filter((p) => p === "gemini" || p === "groq");
+  if (validTargets.length === 0) {
+    return { ok: false, error: `Unknown provider: ${provider}` };
+  }
+
+  for (const p of validTargets) {
+    providerHealth[p] = { until: 0, why: "" };
+  }
+
+  try {
+    const current = readBreakerState();
+    for (const p of validTargets) {
+      current[p] = { until: 0, why: "" };
+    }
+    writeBreakerState(current);
+  } catch {}
+
+  return { ok: true, providers: validTargets };
+}
+
 export function getNextPacificMidnight(baseDate = new Date()) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/Los_Angeles",
@@ -264,8 +290,12 @@ export async function callLLM(taskType, messages, options = {}) {
 
   for (const provider of order) {
     if (Date.now() < providerHealth[provider].until) {
-      const remainingSec = Math.ceil((providerHealth[provider].until - Date.now()) / 1000);
-      logLLM(`[Circuit Breaker] Skipping ${provider} (cooling down, ${remainingSec}s remaining).`);
+      if (providerHealth[provider].until >= Number.MAX_SAFE_INTEGER) {
+        logLLM(`[Circuit Breaker] Skipping ${provider} (disabled until API key is updated).`);
+      } else {
+        const remainingSec = Math.ceil((providerHealth[provider].until - Date.now()) / 1000);
+        logLLM(`[Circuit Breaker] Skipping ${provider} (cooling down, ${remainingSec}s remaining).`);
+      }
       continue;
     }
 
@@ -283,14 +313,22 @@ export async function callLLM(taskType, messages, options = {}) {
     }
   }
 
-  const nextAvailable = Math.min(
-    providerHealth.gemini.until || Infinity,
-    providerHealth.groq.until || Infinity
-  );
+  const activeUntils = order
+    .map((p) => providerHealth[p]?.until || 0)
+    .filter((u) => u > Date.now());
+  const nextAvailable = activeUntils.length > 0 ? Math.min(...activeUntils) : Infinity;
 
-  const resetMsg = Number.isFinite(nextAvailable) && nextAvailable > Date.now()
-    ? `Available again around ${new Date(nextAvailable).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })} IST`
-    : "Both providers are currently exhausted or unavailable";
+  let resetMsg;
+  if (nextAvailable >= Number.MAX_SAFE_INTEGER && Number.isFinite(nextAvailable)) {
+    resetMsg = "disabled until API key is updated";
+  } else if (Number.isFinite(nextAvailable) && nextAvailable > Date.now()) {
+    const dt = new Date(nextAvailable);
+    resetMsg = Number.isNaN(dt.getTime())
+      ? "disabled until API key is updated"
+      : `Available again around ${dt.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })} IST`;
+  } else {
+    resetMsg = "Both providers are currently exhausted or unavailable";
+  }
 
   throw new QuotaExhaustedError(`All LLM providers exhausted: ${resetMsg}. Last error: ${lastError?.message || ""}`, nextAvailable);
 }

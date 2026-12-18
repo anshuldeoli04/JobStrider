@@ -58,7 +58,19 @@ test("Frontend Bridge Isolation: starts clean without loading root folder resume
     assert.deepStrictEqual(scans, []);
 
     // Build a valid PDF with exact 20-byte xref entries
-    const textBody = "BT\n/F1 12 Tf\n72 712 Td\n(Alex Test Candidate - Software Developer with React Node.js TypeScript PostgreSQL Docker REST APIs and automated testing experience across web applications.) Tj\nET";
+    const textBody = [
+      "BT",
+      "/F1 12 Tf",
+      "72 712 Td",
+      "(Alex Test Candidate - Senior Software Developer) Tj",
+      "0 -18 Td",
+      "(Experience: 4 years building React, Node.js, TypeScript, PostgreSQL, Docker, REST APIs.) Tj",
+      "0 -18 Td",
+      "(Education: B.Tech Computer Science. Projects: JobStrider, CloudCI, Automated Testing Suite.) Tj",
+      "0 -18 Td",
+      "(Skills: JavaScript, TypeScript, Python, SQL, AWS, Git, Express, CI/CD pipelines.) Tj",
+      "ET"
+    ].join("\n");
     const obj1 = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
     const obj2 = "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
     const obj3 = "3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n";
