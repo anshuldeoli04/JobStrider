@@ -14,5 +14,5 @@ try {
 contextBridge.exposeInMainWorld('__JOBSTRIDER_DESKTOP__', {
   isDesktop: true,
   platform: process.platform,
-  version: '4.1.3',
+  version: '4.1.4',
 });
