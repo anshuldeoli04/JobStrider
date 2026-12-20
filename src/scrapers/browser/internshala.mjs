@@ -97,7 +97,7 @@ export class InternshalaScraper extends BaseScraper {
               source: "internshala",
               company: job.company,
               role: job.role,
-              location: job.location || null,
+              location: job.location ? job.location.replace(/\s+/g, " ").trim() : null,
               url: job.url || null,
               salary: job.salary,
               scanned_at: new Date().toISOString(),

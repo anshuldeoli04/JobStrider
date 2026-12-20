@@ -5,8 +5,8 @@ import {
   companyFailureReason,
   pushIfExperienceFit,
 } from "../../services/jobFilterService.mjs";
-import { passesAutoQuickFilter } from "../../../scan-evaluate.mjs";
-import { classifyBrowserPage } from "../../../health.mjs";
+import { passesAutoQuickFilter } from "../../services/quickFilter.mjs";
+import { HEALTH, classifyBrowserPage } from "../../../health.mjs";
 import { createStealthBrowserFromExisting } from "./browserLauncher.mjs";
 import { validateSafeUrl } from "../../utils/urlValidator.mjs";
 import logger from "../../../logger.mjs";
@@ -116,65 +116,111 @@ export class CareersPageScraper extends BaseScraper {
           }
 
           stats.success += 1;
-          const renderedCandidates = await page.evaluate(() => {
-            const normalize = (value) => String(value || "").replace(/\s+/g, " ").trim();
-            const roleWords = /\b(engineer|developer|software|data|machine learning|ml|ai|analyst|product|designer|intern|graduate|sde|frontend|backend|fullstack|devops|cloud|security)\b/i;
-            return [...document.querySelectorAll("a[href]")]
-              .map((anchor) => {
-                const text = normalize(anchor.textContent);
-                const href = anchor.href;
-                const card = anchor.closest("li, article, section, div");
-                const content = normalize(card?.textContent || text);
-                const locPattern = /\b(remote|work from home|wfh|hybrid|bengaluru|bangalore|gurugram|gurgaon|delhi|new delhi|ncr|delhi ncr|noida|mumbai|navi mumbai|pune|hyderabad|chennai|kolkata|ahmedabad|jaipur|chandigarh|indore|kochi|india)\b/i;
-                const extractedLoc = content.match(locPattern)?.[0] || "";
-                return { role: text, location: extractedLoc, url: href, content };
-              })
-              .filter((item) => item.role && item.role.length <= 140 && roleWords.test(`${item.role} ${item.content}`));
-          });
-          const candidates = [...renderedCandidates];
-
-          const jsonMatches = html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
-          for (const match of jsonMatches) {
-            try {
-              const parsed = JSON.parse(match[1].trim());
-              const items = Array.isArray(parsed) ? parsed : [parsed, ...(parsed["@graph"] || [])];
-              items.filter((item) => item["@type"] === "JobPosting").forEach((item) => {
-                candidates.push({
-                  role: item.title,
-                  location: Array.isArray(item.jobLocation)
-                    ? item.jobLocation.map((loc) => loc.address?.addressLocality || loc.address?.addressRegion || loc.address?.addressCountry).filter(Boolean).join(", ")
-                    : item.jobLocation?.address?.addressLocality || item.applicantLocationRequirements?.name,
-                  url: item.url || company.url,
-                  content: JSON.stringify(item),
+          const extractCandidatesFromPage = async (pageHtml) => {
+            const rendered = await page.evaluate(() => {
+              const normalize = (value) => String(value || "").replace(/\s+/g, " ").trim();
+              const roleWords = /\b(engineer|developer|software|data|machine learning|ml|ai|analyst|product|designer|intern|graduate|sde|frontend|backend|fullstack|devops|cloud|security|qa|sdet|architect|platform|infrastructure)\b/i;
+              return [...document.querySelectorAll("a[href]")]
+                .map((anchor) => {
+                  const text = normalize(anchor.textContent);
+                  const href = anchor.href;
+                  const card = anchor.closest("li, article, section, div");
+                  const content = normalize(card?.textContent || text);
+                  const locPattern = /\b(remote|work from home|wfh|hybrid|bengaluru|bangalore|gurugram|gurgaon|delhi|new delhi|ncr|delhi ncr|noida|mumbai|navi mumbai|pune|hyderabad|chennai|kolkata|ahmedabad|jaipur|chandigarh|indore|kochi|india)\b/i;
+                  const extractedLoc = content.match(locPattern)?.[0] || "";
+                  return { role: text, location: extractedLoc, url: href, content };
+                })
+                .filter((item) => item.role && item.role.length <= 140 && roleWords.test(`${item.role} ${item.content}`));
+            });
+            const list = [...rendered];
+            const jsonMatches = pageHtml.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+            for (const match of jsonMatches) {
+              try {
+                const parsed = JSON.parse(match[1].trim());
+                const items = Array.isArray(parsed) ? parsed : [parsed, ...(parsed["@graph"] || [])];
+                items.filter((item) => item["@type"] === "JobPosting").forEach((item) => {
+                  list.push({
+                    role: item.title,
+                    location: Array.isArray(item.jobLocation)
+                      ? item.jobLocation.map((loc) => loc.address?.addressLocality || loc.address?.addressRegion || loc.address?.addressCountry).filter(Boolean).join(", ")
+                      : item.jobLocation?.address?.addressLocality || item.applicantLocationRequirements?.name,
+                    url: item.url || company.url,
+                    content: JSON.stringify(item),
+                  });
                 });
-              });
-            } catch {}
+              } catch {}
+            }
+            return list;
+          };
+
+          const filterCandidates = (list, boardHost) => {
+            const seen = new Set();
+            return list.filter((job) => {
+              if (!job.role || !isJobTitleValid(job.role)) return false;
+              const jobUrl = job.url || finalUrl;
+              if (!jobUrl || !isJobUrlValid(jobUrl, { baseHost: boardHost, source: "careers_page" })) return false;
+
+              const key = jobKey({ url: jobUrl, company: company.name, role: job.role, location: job.location });
+              if (seen.has(key)) return false;
+              seen.add(key);
+
+              const titleLower = job.role.toLowerCase();
+              const kwMatch =
+                keywords.some((kw) => titleLower.includes(kw.toLowerCase())) ||
+                passesAutoQuickFilter({ role: job.role }, config);
+
+              const locCandidate = job.location || job.content;
+              const locMatch = isLocationFit(locCandidate, config, "careers_page");
+              return kwMatch && locMatch;
+            });
+          };
+
+          let activeUrl = finalUrl;
+          let activeHost = "";
+          try { activeHost = new URL(activeUrl).hostname; } catch {}
+
+          let candidates = await extractCandidatesFromPage(html);
+          let matched = filterCandidates(candidates, activeHost);
+
+          // Follow 1-hop ATS or "Open Roles" links when the landing page is a marketing page with 0 job matches
+          if (matched.length === 0) {
+            const followUpLinks = await page.evaluate((currentUrl) => {
+              const atsRx = /(myworkdayjobs\.com|smartrecruiters\.com|greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|bamboohr\.com|icims\.com|jobvite\.com)/i;
+              const ctaRx = /(open\s*(roles|positions|jobs)|view\s*(all\s*)?(jobs|roles|openings|positions)|see\s*(all\s*)?(jobs|roles|openings)|explore\s*(jobs|roles)|job-openings|open-positions|search-jobs)/i;
+              const links = [...document.querySelectorAll("a[href]")]
+                .map((a) => ({ text: (a.textContent || "").replace(/\s+/g, " ").trim(), href: a.href }))
+                .filter((x) => x.href && /^https?:/i.test(x.href) && x.href !== currentUrl);
+              const ats = links.filter((x) => atsRx.test(x.href)).map((x) => x.href);
+              const cta = links.filter((x) => ctaRx.test(x.text) || ctaRx.test(x.href)).map((x) => x.href);
+              return [...new Set([...ats, ...cta])].slice(0, 2);
+            }, finalUrl);
+
+            for (const nextUrl of followUpLinks) {
+              const nextCheck = await validateSafeUrl(nextUrl);
+              if (!nextCheck.safe) continue;
+              try {
+                await page.goto(nextUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+                await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+                await page.waitForSelector(
+                  '[data-automation-id="jobTitle"], [data-job-listing], .job-card, .posting, a[href*="/job/"], a[href*="/jobs/"]',
+                  { timeout: 8000 }
+                ).catch(() => null);
+                await this.randomDelay(1000, 1800);
+                const nextFinalUrl = page.url();
+                const nextFinalCheck = await validateSafeUrl(nextFinalUrl);
+                if (!nextFinalCheck.safe) continue;
+                const nextHtml = await page.content();
+                activeUrl = nextFinalUrl;
+                try { activeHost = new URL(activeUrl).hostname; } catch {}
+                const nextCandidates = await extractCandidatesFromPage(nextHtml);
+                candidates = [...candidates, ...nextCandidates];
+                matched = filterCandidates(nextCandidates, activeHost);
+                if (matched.length > 0) break;
+              } catch {}
+            }
           }
 
           stats.rawCount += candidates.length;
-
-          let companyHost = "";
-          try { companyHost = new URL(company.url).hostname; } catch {}
-
-          const seen = new Set();
-          const matched = candidates.filter((job) => {
-            if (!job.role || !isJobTitleValid(job.role)) return false;
-            const jobUrl = job.url || company.url;
-            if (!jobUrl || !isJobUrlValid(jobUrl, { baseHost: companyHost, source: "careers_page" })) return false;
-
-            const key = jobKey({ url: jobUrl, company: company.name, role: job.role, location: job.location });
-            if (seen.has(key)) return false;
-            seen.add(key);
-
-            const titleLower = job.role.toLowerCase();
-            const kwMatch =
-              keywords.some((kw) => titleLower.includes(kw.toLowerCase())) ||
-              passesAutoQuickFilter({ role: job.role }, config);
-
-            const locCandidate = job.location || job.content;
-            const locMatch = isLocationFit(locCandidate, config, "careers_page");
-            return kwMatch && locMatch;
-          });
 
           matched.forEach((job) => {
             pushIfExperienceFit(results, {
@@ -213,7 +259,13 @@ export class CareersPageScraper extends BaseScraper {
       if (context) await context.close();
     }
 
-    results.healthStatus = this.summarize(stats);
+    const summary = this.summarize(stats);
+    results.healthStatus =
+      results.length > 0
+        ? HEALTH.HEALTHY
+        : stats.success > 0
+          ? HEALTH.EMPTY
+          : summary.healthStatus;
     results.rawCount = stats.rawCount || 0;
     return results;
   }
