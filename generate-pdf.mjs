@@ -5,26 +5,31 @@
  * Python WeasyPrint/native GTK libraries just to export a resume PDF.
  */
 
+import "./src/browserEnv.mjs";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { chromium } from "playwright";
+import { findChromiumExecutable, getBrowserStatus, resolveBrowsersPath } from "./src/scrapers/browser/browserProvisioner.mjs";
+
+export function buildPdfLaunchPlan(sandboxArgs = []) {
+  const args = ["--headless=new", ...sandboxArgs];
+  const attempts = [];
+  const explicitChromium = findChromiumExecutable(resolveBrowsersPath());
+  if (explicitChromium) {
+    attempts.push({
+      label: `Playwright Chromium (${explicitChromium})`,
+      options: { executablePath: explicitChromium, headless: true, args },
+    });
+  }
+  attempts.push({ label: "Playwright Chromium", options: { headless: true, args } });
+  attempts.push({ label: "Microsoft Edge", options: { channel: "msedge", headless: true, args } });
+  attempts.push({ label: "Google Chrome", options: { channel: "chrome", headless: true, args } });
+  return attempts;
+}
 
 async function launchBrowserWithFallback(sandboxArgs) {
-  const attempts = [
-    {
-      label: "Playwright Chromium",
-      options: { headless: true, args: ["--headless=new", ...sandboxArgs] },
-    },
-    {
-      label: "Microsoft Edge",
-      options: { channel: "msedge", headless: true, args: ["--headless=new", ...sandboxArgs] },
-    },
-    {
-      label: "Google Chrome",
-      options: { channel: "chrome", headless: true, args: ["--headless=new", ...sandboxArgs] },
-    },
-  ];
+  const attempts = buildPdfLaunchPlan(sandboxArgs);
 
   const errors = [];
   for (const attempt of attempts) {
@@ -35,8 +40,10 @@ async function launchBrowserWithFallback(sandboxArgs) {
     }
   }
 
+  const status = getBrowserStatus();
   throw new Error(
-    `Unable to launch Chromium, Microsoft Edge, or Google Chrome for PDF generation. Install Playwright Chromium ("npx playwright install chromium") or install Edge/Chrome. Details: ${errors.join(" | ")}`
+    `Unable to launch Chromium, Microsoft Edge, or Google Chrome for PDF generation (checked ${status.browsersPath}). ` +
+    `Download Chromium from Settings or run "npx playwright install chromium". Details: ${errors.join(" | ")}`
   );
 }
 

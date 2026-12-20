@@ -158,6 +158,23 @@ function obfuscateFilesRecursively(dir) {
 obfuscateFilesRecursively(stagingDir);
 console.log(`  ✔ Successfully armored & obfuscated ${obfuscatedCount} source files.`);
 
+// 3b. Stage Playwright Chromium into browsers/ for offline installer bundling
+const browsersStageDir = path.resolve(rootDir, 'browsers');
+fs.mkdirSync(browsersStageDir, { recursive: true });
+const existingBundled = fs.readdirSync(browsersStageDir).filter((d) => d.startsWith('chromium-'));
+if (existingBundled.length === 0) {
+  const pwCache = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(process.env.LOCALAPPDATA || '', 'ms-playwright');
+  if (pwCache && fs.existsSync(pwCache)) {
+    const candidates = fs.readdirSync(pwCache).filter((d) => d.startsWith('chromium-')).sort().reverse();
+    if (candidates.length > 0) {
+      const srcBrowser = path.join(pwCache, candidates[0]);
+      const destBrowser = path.join(browsersStageDir, candidates[0]);
+      console.log(`\n[3b] Bundling Playwright ${candidates[0]} into installer resources...`);
+      fs.cpSync(srcBrowser, destBrowser, { recursive: true });
+    }
+  }
+}
+
 // 4. Packaging with Electron-Builder & Fuses
 console.log('\n[4/5] Packaging standalone Desktop App with Electron Fuses & ASAR Integrity...');
 const buildRes = spawnSync('npx', ['electron-builder', '--win'], {

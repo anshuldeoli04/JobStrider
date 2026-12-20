@@ -1,7 +1,9 @@
+import "../../browserEnv.mjs";
 import fs from "fs";
 import { chromium } from "playwright-extra";
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
 import UserAgent from "user-agents";
+import { findChromiumExecutable, getBrowserStatus, resolveBrowsersPath } from "./browserProvisioner.mjs";
 
 chromium.use(StealthPlugin());
 
@@ -14,7 +16,7 @@ export function shouldDisableBrowserSandbox() {
   );
 }
 
-export async function createStealthBrowser({ headless = true } = {}) {
+export function buildLaunchPlan({ headless = true } = {}) {
   const sandboxArgs = shouldDisableBrowserSandbox()
     ? ["--no-sandbox", "--disable-setuid-sandbox"]
     : [];
@@ -22,11 +24,22 @@ export async function createStealthBrowser({ headless = true } = {}) {
     ...sandboxArgs,
     "--disable-blink-features=AutomationControlled",
   ];
-  const attempts = [
-    { label: "Playwright Chromium", options: { headless, args: baseArgs } },
-    { label: "Microsoft Edge", options: { channel: "msedge", headless, args: baseArgs } },
-    { label: "Google Chrome", options: { channel: "chrome", headless, args: baseArgs } },
-  ];
+  const attempts = [];
+  const explicitChromium = findChromiumExecutable(resolveBrowsersPath());
+  if (explicitChromium) {
+    attempts.push({
+      label: `Playwright Chromium (${explicitChromium})`,
+      options: { executablePath: explicitChromium, headless, args: baseArgs },
+    });
+  }
+  attempts.push({ label: "Playwright Chromium", options: { headless, args: baseArgs } });
+  attempts.push({ label: "Microsoft Edge", options: { channel: "msedge", headless, args: baseArgs } });
+  attempts.push({ label: "Google Chrome", options: { channel: "chrome", headless, args: baseArgs } });
+  return attempts;
+}
+
+export async function createStealthBrowser({ headless = true } = {}) {
+  const attempts = buildLaunchPlan({ headless });
 
   const errors = [];
   for (const attempt of attempts) {
@@ -38,8 +51,10 @@ export async function createStealthBrowser({ headless = true } = {}) {
     }
   }
 
+  const status = getBrowserStatus();
   throw new Error(
-    `Unable to launch Chromium, Microsoft Edge, or Google Chrome. Install Playwright Chromium ("npx playwright install chromium") or install Edge/Chrome. Details: ${errors.join(" | ")}`
+    `Unable to launch Chromium, Microsoft Edge, or Google Chrome (checked ${status.browsersPath}). ` +
+    `Download Chromium from Settings or run "npx playwright install chromium". Details: ${errors.join(" | ")}`
   );
 }
 

@@ -69,14 +69,14 @@ export const useAppStore = create((set, get) => ({
 
   bootstrap: async () => {
     try {
-      let token = localStorage.getItem('job_ops_token');
+      let token = localStorage.getItem('jobstrider_token') || localStorage.getItem('job_ops_token');
       if (!token) {
         try {
           const localAuth = await api.loginLocal();
           token = localAuth.token;
         } catch {
           token = 'jobstrider-local-operator-token';
-          localStorage.setItem('job_ops_token', token);
+          localStorage.setItem('jobstrider_token', token);
         }
       }
       const [sessionRes, applications, scanResults, config, activity] = await api.bootstrap();

@@ -10,7 +10,7 @@ import {
   CV_FILE,
   CONFIG_LOCAL_FILE,
   ENV_FILE,
-  JOB_OPS_DATA_DIR,
+  JOBSTRIDER_DATA_DIR,
   REPORTS_DIR,
   getConfigPaths,
   getPlaceholderApiKey,
@@ -115,7 +115,7 @@ if (fs.existsSync(CV_FILE)) {
 }
 
 check("data/ directory", true, "Auto-created");
-fs.mkdirSync(JOB_OPS_DATA_DIR, { recursive: true });
+fs.mkdirSync(JOBSTRIDER_DATA_DIR, { recursive: true });
 fs.mkdirSync(REPORTS_DIR, { recursive: true });
 check("templates/ directory exists", fs.existsSync(path.resolve(REPO_ROOT, "templates")), "Keep the templates folder in the project root");
 check(

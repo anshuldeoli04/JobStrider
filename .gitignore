@@ -98,6 +98,7 @@ id_ed25519*
 frontend/dist/
 frontend/temp-dist/
 dist-electron/
+browsers/
 .desktop-staging/
 
 # Logs & Diagnostics

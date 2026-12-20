@@ -3,6 +3,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
+import '../src/browserEnv.mjs';
+import { getBrowserStatus, installChromium } from '../src/scrapers/browser/browserProvisioner.mjs';
 
 // Prevent Chromium disk cache lockups / Access Denied issues on Windows
 app.commandLine.appendSwitch('disable-http-cache');
@@ -109,6 +111,61 @@ process.on('unhandledRejection', (err) => {
 
 let mainWindow = null;
 let apiServer = null;
+
+async function ensureBrowserEngine() {
+  const status = getBrowserStatus();
+  if (status.ready) return;
+
+  const choice = await dialog.showMessageBox({
+    type: 'info',
+    title: 'JobStrider — Browser Setup',
+    message: 'Playwright Chromium is needed for browser-based job boards and PDF export.',
+    detail: 'No bundled or system browser (Chromium, Edge, Chrome) was detected. Would you like to download Chromium now (~150 MB)?',
+    buttons: ['Download Now', 'Skip for Now'],
+    defaultId: 0,
+    cancelId: 1,
+  });
+
+  if (choice.response !== 0) return;
+
+  const progressWin = new BrowserWindow({
+    width: 480,
+    height: 180,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    title: 'JobStrider — Downloading Chromium',
+    backgroundColor: '#0f172a',
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+  });
+  progressWin.setMenuBarVisibility(false);
+  const html = `<!doctype html><html><body style="font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;padding:24px;margin:0"><h3 style="margin:0 0 8px">Downloading Browser Engine...</h3><p id="msg" style="color:#94a3b8;font-size:13px;margin:0">Preparing Playwright Chromium download...</p></body></html>`;
+  await progressWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+
+  try {
+    await installChromium({
+      onLog: (line) => {
+        if (!progressWin.isDestroyed()) {
+          progressWin.webContents.executeJavaScript(
+            `document.getElementById('msg').textContent = ${JSON.stringify(line.slice(0, 120))};`
+          ).catch(() => {});
+        }
+      },
+    });
+  } catch (err) {
+    logDebug(`[browserProvisioner] ${err?.stack || err}`);
+    dialog.showMessageBox({
+      type: 'warning',
+      title: 'Chromium Download Incomplete',
+      message: 'Could not finish downloading Chromium.',
+      detail: `${err?.message || 'Unknown error'}\n\nYou can still use ATS job boards (Greenhouse, Lever, Ashby) or retry later.`,
+    }).catch(() => {});
+  } finally {
+    if (!progressWin.isDestroyed()) {
+      progressWin.close();
+    }
+  }
+}
 
 async function startBackend() {
   const serverModule = await import('../frontend/server/index.js');
@@ -242,6 +299,7 @@ if (gotTheLock) {
       if (!isReady) {
         throw new Error(`JobStrider backend server failed to bind to port ${port} within 10 seconds.`);
       }
+      await ensureBrowserEngine();
       await createWindow(port);
     } catch (err) {
       logDebug(`[startup error] ${err?.stack || err}`);

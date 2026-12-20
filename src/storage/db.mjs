@@ -5,8 +5,31 @@ import { getDataDir, APPLICATIONS_FILE, SCAN_RESULTS_FILE } from "../config/conf
 import { writeJsonFileAtomic } from "../utils/fileLock.mjs";
 import { canonicalizeUrl, jobKey } from "../../jobIdentity.mjs";
 
+export const DB_FILENAME = "jobstrider.db";
+export const LEGACY_DB_FILENAME = "job-ops.db";
+
 let _dbInstance = null;
 let _currentDbPath = null;
+
+function migrateLegacyDatabaseIfNeeded(dir, dbPath) {
+  if (fs.existsSync(dbPath)) return;
+  const legacyPath = path.resolve(dir, LEGACY_DB_FILENAME);
+  if (!fs.existsSync(legacyPath)) return;
+  try {
+    fs.renameSync(legacyPath, dbPath);
+    for (const suffix of ["-wal", "-shm"]) {
+      const legacySidecar = `${legacyPath}${suffix}`;
+      const newSidecar = `${dbPath}${suffix}`;
+      if (fs.existsSync(legacySidecar) && !fs.existsSync(newSidecar)) {
+        try {
+          fs.renameSync(legacySidecar, newSidecar);
+        } catch {}
+      }
+    }
+  } catch (err) {
+    console.warn("[db] Legacy database migration failed:", err?.message || err);
+  }
+}
 
 export function closeDatabase() {
   if (_dbInstance) {
@@ -25,7 +48,8 @@ export function getDatabase() {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  const dbPath = path.resolve(dir, "job-ops.db");
+  const dbPath = path.resolve(dir, DB_FILENAME);
+  migrateLegacyDatabaseIfNeeded(dir, dbPath);
 
   if (_dbInstance && _currentDbPath === dbPath) {
     return _dbInstance;

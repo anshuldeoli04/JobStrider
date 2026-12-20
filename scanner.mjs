@@ -1,7 +1,8 @@
+import "./src/browserEnv.mjs";
 import fs from "fs";
 import path from "path";
-import readline from "readline";
 import { fileURLToPath } from "url";
+import { askQuestion } from "./src/utils/prompt.mjs";
 import {
   getExperienceProfile,
   loadConfig,
@@ -100,16 +101,6 @@ export function resolveActiveSources(config = {}, sourcesArg = "") {
   return sources;
 }
 
-async function askQuestion(prompt) {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((resolve) => {
-    rl.question(prompt, (ans) => {
-      rl.close();
-      resolve(ans.trim());
-    });
-  });
-}
-
 async function runScrapers(sources, companies, keywords, config, experienceProfile, { headless = true } = {}) {
   const allResults = [];
   const rawBySource = {};
@@ -148,39 +139,50 @@ async function runScrapers(sources, companies, keywords, config, experienceProfi
     }
   }
 
+  const runSource = async (sourceName, fn) => {
+    try {
+      recordSourceBatch(sourceName, await fn());
+    } catch (err) {
+      logger.error(`[ERROR] ${sourceName} scraper failed: ${err?.message || err}`);
+      rawBySource[sourceName] = 0;
+      filteredBySource[sourceName] = 0;
+      healthBySource[sourceName] = HEALTH.ERROR;
+    }
+  };
+
   try {
     if (sources.includes("greenhouse")) {
-      recordSourceBatch("greenhouse", await new GreenhouseScraper().scan(companies, keywords, config, experienceProfile));
+      await runSource("greenhouse", () => new GreenhouseScraper().scan(companies, keywords, config, experienceProfile));
     }
     if (sources.includes("lever")) {
-      recordSourceBatch("lever", await new LeverScraper().scan(companies, keywords, config, experienceProfile));
+      await runSource("lever", () => new LeverScraper().scan(companies, keywords, config, experienceProfile));
     }
     if (sources.includes("ashby")) {
-      recordSourceBatch("ashby", await new AshbyScraper().scan(companies, keywords, config, experienceProfile));
+      await runSource("ashby", () => new AshbyScraper().scan(companies, keywords, config, experienceProfile));
     }
     if (sources.includes("freehire")) {
-      recordSourceBatch("freehire", await new FreeHireScraper().scan(keywords, config, experienceProfile));
+      await runSource("freehire", () => new FreeHireScraper().scan(keywords, config, experienceProfile));
     }
     if (sources.includes("reach_linkedin") || sources.includes("agent_reach") || sources.includes("linkedin")) {
-      recordSourceBatch("reach_linkedin", await new AgentReachScraper("linkedin").scan(keywords, config, experienceProfile));
+      await runSource("reach_linkedin", () => new AgentReachScraper("linkedin").scan(keywords, config, experienceProfile));
     }
     if (sources.includes("foundit") || sources.includes("reach_foundit")) {
-      recordSourceBatch("foundit", await new AgentReachScraper("foundit").scan(keywords, config, experienceProfile));
+      await runSource("foundit", () => new AgentReachScraper("foundit").scan(keywords, config, experienceProfile));
     }
     if (sources.includes("indeed") || sources.includes("reach_indeed")) {
-      recordSourceBatch("indeed", await new AgentReachScraper("indeed").scan(keywords, config, experienceProfile));
+      await runSource("indeed", () => new AgentReachScraper("indeed").scan(keywords, config, experienceProfile));
     }
     if (sharedBrowser && sources.includes("careers_page")) {
-      recordSourceBatch("careers_page", await new CareersPageScraper().scan(sharedBrowser, companies, keywords, config, experienceProfile));
+      await runSource("careers_page", () => new CareersPageScraper().scan(sharedBrowser, companies, keywords, config, experienceProfile));
     }
     if (sharedBrowser && sources.includes("internshala")) {
-      recordSourceBatch("internshala", await new InternshalaScraper().scan(sharedBrowser, keywords, experienceProfile, config));
+      await runSource("internshala", () => new InternshalaScraper().scan(sharedBrowser, keywords, experienceProfile, config));
     }
     if (sharedBrowser && sources.includes("naukri")) {
-      recordSourceBatch("naukri", await new NaukriScraper().scan(sharedBrowser, keywords, experienceProfile, config));
+      await runSource("naukri", () => new NaukriScraper().scan(sharedBrowser, keywords, experienceProfile, config));
     }
     if (sharedBrowser && sources.includes("wellfound")) {
-      recordSourceBatch("wellfound", await new WellfoundScraper().scan(sharedBrowser, keywords, experienceProfile, config));
+      await runSource("wellfound", () => new WellfoundScraper().scan(sharedBrowser, keywords, experienceProfile, config));
     }
   } finally {
     if (sharedBrowser) {

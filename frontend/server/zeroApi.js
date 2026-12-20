@@ -14,6 +14,8 @@ import { withFileLockSync, writeJsonFileAtomic } from '../../src/utils/fileLock.
 import { normalizeGeminiError } from '../../llm/providers/gemini.mjs';
 import { jobKey } from '../../jobIdentity.mjs';
 import { sanitizeChildEnv } from '../../process-runner.mjs';
+import { getBrowserStatus, installChromium } from '../../src/scrapers/browser/browserProvisioner.mjs';
+import { DB_FILENAME, LEGACY_DB_FILENAME } from '../../src/storage/db.mjs';
 import {
   initStorage,
   listApplications,
@@ -46,7 +48,7 @@ const appsFile = path.join(dataDir, 'applications.json');
 const scanFile = path.join(dataDir, 'scan-results.json');
 const usageFile = path.join(dataDir, 'usage.json');
 const breakerFile = path.join(dataDir, 'breaker.json');
-const dbFile = path.join(dataDir, 'job-ops.db');
+const dbFile = path.join(dataDir, DB_FILENAME);
 
 const STARTER_DEFAULTS = {
   gemini_model: 'gemini-2.5-flash',
@@ -396,6 +398,7 @@ export function getIsolatedChildEnv(extra = {}) {
     ELECTRON_RUN_AS_NODE: '1',
     JOBSTRIDER_ISOLATED: '1',
     JOBSTRIDER_TEST_WORKSPACE: workspaceRoot,
+    JOBSTRIDER_DATA_DIR: dataDir,
     JOBSTRIDER_DATA_DIR: dataDir,
     JOB_OPS_DATA_DIR: dataDir,
     JOBSTRIDER_CV_FILE: cvFile,
@@ -1159,6 +1162,19 @@ router.post('/scan', (req, res) => {
     return res.status(400).json({ error: 'No valid job board sources were selected.' });
   }
 
+  const BROWSER_REQUIRED_SOURCES = new Set(['careers_page', 'internshala', 'naukri', 'wellfound']);
+  const needsBrowser = safeSources.some((s) => BROWSER_REQUIRED_SOURCES.has(s));
+  if (needsBrowser) {
+    const browserStatus = getBrowserStatus();
+    if (!browserStatus.ready) {
+      return res.status(409).json({
+        error: 'A browser engine (Chromium, Edge, or Chrome) is required for the selected job boards. Install Chromium from Settings first.',
+        code: 'BROWSER_REQUIRED',
+        browser: browserStatus
+      });
+    }
+  }
+
   const script = mode === 'autoflow' ? 'autoflow.mjs' : 'scanner.mjs';
   const args = [path.resolve(repoRoot, script), '--non-interactive', '--headless'];
   if (safeSources.length) {
@@ -1856,7 +1872,7 @@ router.post('/workspace/reset', (req, res) => {
       }
     }
 
-    for (const extraFile of ['breaker.json', 'cv-profile.json', 'health-log.jsonl', 'job-ops.db-wal', 'job-ops.db-shm']) {
+    for (const extraFile of ['breaker.json', 'cv-profile.json', 'health-log.jsonl', `${DB_FILENAME}-wal`, `${DB_FILENAME}-shm`, `${LEGACY_DB_FILENAME}-wal`, `${LEGACY_DB_FILENAME}-shm`]) {
       const target = path.join(dataDir, extraFile);
       if (fs.existsSync(target)) {
         try { fs.unlinkSync(target); } catch {}
@@ -1970,6 +1986,24 @@ router.get('/ops/score-report/:id', (req, res) => {
   const app = apps.find((a) => String(a.id) === String(id));
   if (!app) return res.status(404).json({ error: 'Application not found' });
   res.json(app);
+});
+
+router.get('/system/browser', (_req, res) => {
+  res.json(getBrowserStatus());
+});
+
+router.post('/system/browser/install', async (_req, res) => {
+  const logs = [];
+  try {
+    const result = await installChromium({
+      onLog: (line) => {
+        if (logs.length < 200) logs.push(line);
+      }
+    });
+    res.json({ ok: true, status: result.status, logs });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Chromium installation failed.', logs, status: getBrowserStatus() });
+  }
 });
 
 export default router;

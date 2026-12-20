@@ -117,7 +117,7 @@ function saveReport(result, jobUrl = "", jobDescription = "") {
   const reportDir = REPORTS_DIR;
   fs.mkdirSync(reportDir, { recursive: true });
 
-  const userId = process.env.JOB_OPS_USER_ID || "1";
+  const userId = process.env.JOBSTRIDER_USER_ID || process.env.JOB_OPS_USER_ID || "1";
   const userPrefix = `u${userId}_`;
   const reportFile = path.join(reportDir, `${userPrefix}${sanitizeFileStem(result.company, "company")}_${id}.md`);
   const reportContent = `# ${result.company} - ${result.role}

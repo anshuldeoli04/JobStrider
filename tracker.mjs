@@ -7,7 +7,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import readline from "readline";
+import { askQuestion } from "./src/utils/prompt.mjs";
 import {
   APPLICATIONS_FILE,
   loadApplications,
@@ -149,16 +149,6 @@ async function updateStatus(app) {
       }
       console.log("Invalid choice");
       resolve(null);
-    });
-  });
-}
-
-async function askQuestion(prompt) {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((resolve) => {
-    rl.question(prompt, (answer) => {
-      rl.close();
-      resolve(answer.trim());
     });
   });
 }

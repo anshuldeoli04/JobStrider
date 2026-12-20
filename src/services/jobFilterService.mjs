@@ -1,7 +1,7 @@
 import { isJobTitleValid, isJobUrlValid, canonicalizeUrl } from "../../jobIdentity.mjs";
 import { isLocationFit } from "./locationService.mjs";
 import { assessExperienceFit } from "./experienceService.mjs";
-import { assessQuickFilter } from "../../scan-evaluate.mjs";
+import { assessQuickFilter } from "./quickFilter.mjs";
 
 export function getCompanySlugs(company = {}) {
   const baseSlugs = [company.slug, ...(company.slugs || []), ...(company.aliases || []), ...(company.ats_slugs || [])]
@@ -83,17 +83,4 @@ export function pushIfExperienceFit(results, job, profile, config = {}) {
       quick_filter_reason: qf.pass ? null : qf.reason,
     });
   }
-}
-
-export function resolveActiveSources(config = {}, sourcesArg = "") {
-  const allKnownSources = ["greenhouse", "lever", "ashby", "careers_page", "internshala", "naukri", "wellfound"];
-  const disabledSources = new Set(
-    (config.disabled_sources || ["wellfound", "naukri", "internshala"]).map((s) => s.toLowerCase())
-  );
-  let sources = allKnownSources.filter((s) => !disabledSources.has(s));
-
-  if (sourcesArg) {
-    sources = String(sourcesArg).split(",").map((s) => s.trim()).filter(Boolean);
-  }
-  return sources;
 }

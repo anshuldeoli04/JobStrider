@@ -15,7 +15,7 @@ const http = axios.create({
 });
 
 http.interceptors.request.use((config) => {
-  const token = localStorage.getItem('job_ops_token');
+  const token = localStorage.getItem('jobstrider_token') || localStorage.getItem('job_ops_token');
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -48,7 +48,7 @@ export const api = {
   loginLocal: async () => {
     const res = await http.post('/auth/local');
     if (res.data?.token) {
-      localStorage.setItem('job_ops_token', res.data.token);
+      localStorage.setItem('jobstrider_token', res.data.token);
     }
     return res.data;
   },
