@@ -35,6 +35,10 @@
       padding: 0;
     }
 
+    html {
+      overflow-x: hidden;
+    }
+
     body {
       background-color: var(--bg);
       color: var(--text);
@@ -270,8 +274,199 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 16px;
+      flex-wrap: wrap;
+      gap: 12px 16px;
       margin-bottom: 48px;
+    }
+
+    .cli-cursor {
+      display: inline-block;
+      width: 7px;
+      height: 1.1em;
+      background: #38bdf8;
+      vertical-align: text-bottom;
+      margin-left: 2px;
+      animation: blinkCursor 1s step-end infinite;
+    }
+
+    @keyframes blinkCursor {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0; }
+    }
+
+    /* Interactive Architecture Explorer (Zero-iframe inline SVG) */
+    .arch-shell {
+      background: var(--bg-card);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 24px 55px -15px rgba(0, 0, 0, 0.65);
+    }
+
+    .arch-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 12px 18px;
+      background: #0d121e;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .arch-tabs, .arch-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .arch-tab {
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .arch-tab.active {
+      background: rgba(99, 102, 241, 0.18);
+      border-color: rgba(99, 102, 241, 0.45);
+      color: #f8fafc;
+    }
+
+    .arch-canvas-wrap {
+      padding: 20px;
+      background: radial-gradient(circle at 50% 0%, rgba(99, 102, 241, 0.09), transparent 65%), #090d16;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .arch-svg {
+      width: 100%;
+      min-width: 760px;
+      height: auto;
+      display: block;
+      animation: tabFadeIn 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .arch-edge-base {
+      fill: none;
+      stroke: rgba(148, 163, 184, 0.22);
+      stroke-width: 2;
+    }
+
+    .arch-edge-pulse {
+      fill: none;
+      stroke-width: 2.2;
+      stroke-dasharray: 8 10;
+      animation: archFlow 1.5s linear infinite;
+    }
+
+    @keyframes archFlow {
+      to { stroke-dashoffset: -36; }
+    }
+
+    .arch-node {
+      cursor: pointer;
+      transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
+    }
+
+    .arch-node:hover rect.node-box {
+      stroke: #818cf8;
+      fill: #161f33;
+    }
+
+    .arch-node.is-selected rect.node-box {
+      stroke: #38bdf8;
+      stroke-width: 2.2;
+      fill: #162136;
+    }
+
+    .arch-node.is-sim rect.node-box {
+      stroke: #10b981;
+      stroke-width: 2.6;
+      fill: #0f2526;
+    }
+
+    .arch-inspector {
+      padding: 14px 18px;
+      background: #0d121e;
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .arch-inspector-info {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 240px;
+      flex: 1;
+    }
+
+    .arch-sim-pill {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      color: #38bdf8;
+      white-space: nowrap;
+    }
+
+    /* Fullscreen Lightbox Modal */
+    .arch-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 200;
+      background: rgba(6, 9, 16, 0.88);
+      backdrop-filter: blur(12px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .arch-modal.open {
+      display: flex;
+      animation: modalSnap 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    @keyframes modalSnap {
+      from { opacity: 0; transform: scale(0.97); }
+      to { opacity: 1; transform: scale(1); }
+    }
+
+    .arch-modal-card {
+      width: 100%;
+      max-width: 1240px;
+      max-height: 92vh;
+      overflow-y: auto;
+      background: var(--bg-card);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 16px;
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.8);
+    }
+
+    /* Scroll Reveal */
+    .reveal-item {
+      opacity: 0;
+      transform: translateY(16px);
+      transition: opacity 0.55s cubic-bezier(0.16, 1, 0.3, 1), transform 0.55s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .reveal-item.is-visible {
+      opacity: 1;
+      transform: translateY(0);
     }
 
     .meta-subtext span {
@@ -329,6 +524,7 @@
 
     .preview-tabs {
       display: flex;
+      flex-wrap: wrap;
       background: #0f1523;
       padding: 8px 16px 0;
       gap: 8px;
@@ -599,6 +795,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
     }
 
     footer a {
@@ -616,6 +814,20 @@
       .steps-grid, .bento-grid { grid-template-columns: 1fr; }
       .bento-card.col-2 { grid-column: span 1; }
       .nav-links { display: none; }
+    }
+
+    @media (max-width: 600px) {
+      .container { padding: 0 16px; }
+      .hero-title { font-size: 2rem; }
+      .comparison-section { padding: 20px 16px; overflow-x: auto; }
+      .arch-canvas-wrap { padding: 12px; }
+      .preview-row { flex-direction: column; align-items: flex-start !important; gap: 10px; }
+      .logo { font-size: 1.05rem; gap: 7px; }
+      nav .btn { padding: 6px 10px !important; font-size: 0.78rem !important; }
+    }
+
+    @media (max-width: 420px) {
+      nav .btn-secondary { display: none; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -647,6 +859,7 @@
 
       <div class="nav-links">
         <a href="#how-it-works" class="nav-link">How It Works</a>
+        <a href="#architecture" class="nav-link">Architecture</a>
         <a href="#features" class="nav-link">Features</a>
         <a href="#comparison" class="nav-link">Compare</a>
         <a href="#faq" class="nav-link">FAQ</a>
@@ -703,14 +916,14 @@
       </a>
     </div>
 
-    <!-- Quick Developer Run Snippet (uupm.cc style) -->
-    <div style="display: flex; align-items: center; justify-content: center; margin: 0 auto 30px; max-width: 620px;">
-      <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; background: rgba(17, 23, 38, 0.85); border: 1px solid var(--border); border-radius: 8px; padding: 10px 16px; font-family: var(--font-mono); font-size: 0.82rem; color: #cbd5e1; backdrop-filter: blur(8px);">
-        <div style="display: flex; align-items: center; gap: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+    <!-- Animated Multi-Command CLI Runner -->
+    <div style="display: flex; align-items: center; justify-content: center; margin: 0 auto 30px; max-width: 640px;">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; background: rgba(17, 23, 38, 0.85); border: 1px solid var(--border); border-radius: 8px; padding: 10px 16px; font-family: var(--font-mono); font-size: 0.82rem; color: #cbd5e1; backdrop-filter: blur(8px);">
+        <div style="display: flex; align-items: center; gap: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;">
           <span style="color: #6366f1; font-weight: 700;">$</span>
-          <span id="cli-cmd">git clone https://github.com/anshuldeoli04/JobStrider.git && cd JobStrider && npm i</span>
+          <span id="cli-cmd">node autoflow.mjs</span><span class="cli-cursor" aria-hidden="true"></span>
         </div>
-        <button onclick="copyCliCmd()" style="background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; color: #94a3b8; font-size: 0.75rem; cursor: pointer; display: flex; align-items: center; gap: 6px; transition: all 0.2s;" id="copy-btn">
+        <button onclick="copyCliCmd()" style="flex-shrink: 0; background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; color: #94a3b8; font-size: 0.75rem; cursor: pointer; display: flex; align-items: center; gap: 6px; transition: all 0.2s;" id="copy-btn">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
             <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
@@ -725,7 +938,7 @@
       <span>•</span>
       <span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> 100% Local (Zero Cloud Leak)</span>
       <span>•</span>
-      <span>Windows 10/11 x64 (134 MB)</span>
+      <span>Windows 10/11 x64 (.exe)</span>
     </div>
 
     <!-- App Window Mockup Preview -->
@@ -736,7 +949,7 @@
           <div class="dot dot-yellow"></div>
           <div class="dot dot-green"></div>
         </div>
-        <div class="window-title">JobStrider Cockpit — Local Host 127.0.0.1:3001</div>
+        <div class="window-title">JobStrider Cockpit — Local API 127.0.0.1:3001 • Desktop :3847</div>
         <div style="width: 40px;"></div>
       </div>
 
@@ -758,8 +971,8 @@
       <div class="preview-body tab-content-active" id="tab-content">
         <!-- Tab 0 Content -->
         <div style="display: flex; flex-direction: column; gap: 12px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: rgba(255,255,255,0.03); border-radius: 8px; border: 1px solid var(--border);">
-            <div style="display: flex; align-items: center; gap: 10px;">
+          <div class="preview-row" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: rgba(255,255,255,0.03); border-radius: 8px; border: 1px solid var(--border);">
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
               <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--success);"></span>
               <span style="font-weight: 600; font-size: 0.9rem;">Ashby HQ Direct API</span>
               <span style="font-size: 0.75rem; color: var(--text-muted); font-family: var(--font-mono);">api.ashbyhq.com/posting-api/job-board</span>
@@ -767,7 +980,7 @@
             <span style="font-size: 0.78rem; color: #818cf8; font-weight: 600;">521 Jobs Scanned • 13 Matched</span>
           </div>
 
-          <div style="padding: 14px 18px; background: rgba(99, 102, 241, 0.05); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: 8px; display: flex; justify-content: space-between; align-items: center;">
+          <div class="preview-row" style="padding: 14px 18px; background: rgba(99, 102, 241, 0.05); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: 8px; display: flex; justify-content: space-between; align-items: center;">
             <div>
               <div style="font-weight: 700; font-size: 0.95rem;">Notion — Software Engineer (Infrastructure & Core Systems)</div>
               <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">Remote / India • Full-time • Experience: 0-2 years</div>
@@ -777,7 +990,7 @@
             </div>
           </div>
 
-          <div style="padding: 14px 18px; background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border); border-radius: 8px; display: flex; justify-content: space-between; align-items: center;">
+          <div class="preview-row" style="padding: 14px 18px; background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border); border-radius: 8px; display: flex; justify-content: space-between; align-items: center;">
             <div>
               <div style="font-weight: 700; font-size: 0.95rem;">Linear — Frontend Engineer (Web Architecture)</div>
               <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">Remote • Full-time • Experience: Early Career</div>
@@ -816,6 +1029,83 @@
       </div>
     </div>
   </section>
+
+  <!-- Live Interactive Architecture & Pipeline -->
+  <section id="architecture" class="container" style="padding: 40px 0 80px;">
+    <h2 class="section-title">Live Interactive Architecture &amp; Pipeline</h2>
+    <p class="section-desc">Click any node to inspect its source file and contract, or run a live packet simulation across JobStrider's local-first pipeline.</p>
+
+    <div class="arch-shell">
+      <div class="arch-toolbar">
+        <div class="arch-tabs">
+          <button class="arch-tab active" data-arch-tab="pipeline" onclick="switchArchTab('pipeline')">5-Stage Pipeline</button>
+          <button class="arch-tab" data-arch-tab="architecture" onclick="switchArchTab('architecture')">System Architecture</button>
+        </div>
+        <div class="arch-actions">
+          <button id="arch-sim-btn" onclick="simulateArchRun()" class="btn btn-secondary" style="font-size: 0.78rem; padding: 6px 12px;">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span>Simulate Run</span>
+          </button>
+          <button onclick="openArchModal()" class="btn btn-secondary" style="font-size: 0.78rem; padding: 6px 12px;">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            <span>Fullscreen</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="arch-stage" class="arch-canvas-wrap"></div>
+
+      <div class="arch-inspector">
+        <div class="arch-inspector-info">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span id="arch-node-title" style="font-weight: 700; font-size: 0.92rem; color: #f8fafc;">Discover</span>
+            <code id="arch-node-file" style="font-family: var(--font-mono); font-size: 0.75rem; color: #818cf8; background: rgba(99,102,241,0.12); padding: 2px 8px; border-radius: 5px;">scanner.mjs</code>
+          </div>
+          <div id="arch-node-desc" style="font-size: 0.82rem; color: var(--text-muted);">Queries Greenhouse, Lever, and Ashby public APIs by default, plus optional FreeHire, Agent Reach, and stealth Playwright sources.</div>
+        </div>
+        <span id="arch-sim-status" class="arch-sim-pill">Ready • Click a node or Simulate Run</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Fullscreen Architecture Lightbox Modal -->
+  <div id="arch-modal" class="arch-modal" role="dialog" aria-modal="true" aria-labelledby="arch-modal-title" onclick="if(event.target===this)closeArchModal()">
+    <div class="arch-modal-card">
+      <div class="arch-toolbar">
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <span id="arch-modal-title" style="font-weight: 700; font-size: 0.95rem; color: #f8fafc;">Interactive Explorer</span>
+          <div class="arch-tabs">
+            <button class="arch-tab active" data-arch-tab="pipeline" onclick="switchArchTab('pipeline')">5-Stage Pipeline</button>
+            <button class="arch-tab" data-arch-tab="architecture" onclick="switchArchTab('architecture')">System Architecture</button>
+          </div>
+        </div>
+        <div class="arch-actions">
+          <button onclick="simulateArchRun()" class="btn btn-secondary" style="font-size: 0.78rem; padding: 6px 12px;">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span>Simulate Run</span>
+          </button>
+          <a id="arch-standalone-link" href="./pipeline.html" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="display: none; font-size: 0.78rem; padding: 6px 12px;">
+            <span>Open Standalone</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          </a>
+          <button onclick="closeArchModal()" class="btn btn-secondary" style="font-size: 0.78rem; padding: 6px 12px;">
+            <span>Close (Esc)</span>
+          </button>
+        </div>
+      </div>
+      <div id="arch-modal-stage" class="arch-canvas-wrap"></div>
+      <div class="arch-inspector">
+        <div class="arch-inspector-info">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span id="arch-modal-node-title" style="font-weight: 700; font-size: 0.92rem; color: #f8fafc;">Discover</span>
+            <code id="arch-modal-node-file" style="font-family: var(--font-mono); font-size: 0.75rem; color: #818cf8; background: rgba(99,102,241,0.12); padding: 2px 8px; border-radius: 5px;">scanner.mjs</code>
+          </div>
+          <div id="arch-modal-node-desc" style="font-size: 0.82rem; color: var(--text-muted);">Queries Greenhouse, Lever, and Ashby public APIs by default, plus optional FreeHire, Agent Reach, and stealth Playwright sources.</div>
+        </div>
+        <span id="arch-modal-sim-status" class="arch-sim-pill">Ready • Click a node or Simulate Run</span>
+      </div>
+    </div>
+  </div>
 
   <!-- Features Bento Grid -->
   <section id="features" class="container" style="padding: 40px 0 80px;">
@@ -860,6 +1150,26 @@
           </div>
           <h4>Skill-Gap & Interview Dossier</h4>
           <p>Flags technical gaps upfront and maps them to proven learning tracks. Automatically prepares STAR-method talking points for interview questions.</p>
+        </div>
+      </div>
+
+      <div class="bento-card">
+        <div>
+          <div class="bento-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+          </div>
+          <h4>Adversarial Posting Guard</h4>
+          <p><code>postingGuard.mjs</code> strips invisible zero-width chars, hidden HTML, and homoglyphs—quarantining prompt-injection postings scoring <code>&gt;= 50</code> before any LLM call.</p>
+        </div>
+      </div>
+
+      <div class="bento-card col-2">
+        <div>
+          <div class="bento-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+          </div>
+          <h4>SQLite WAL, Subprocess Isolation &amp; Source Health</h4>
+          <p>Runs on local <code>data/jobstrider.db</code> in WAL mode, scrubs secrets from every child process via <code>sanitizeChildEnv</code>, and monitors 7-state channel health with <code>sourceVerifier.mjs</code>.</p>
         </div>
       </div>
     </div>
@@ -928,7 +1238,7 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
         </div>
         <div class="faq-a">
-          Yes! JobStrider runs directly on your computer, meaning we have zero cloud server bills. You use your own free Google Gemini API key (which provides 1,500 free evaluations every day with zero credit card required).
+          Yes! JobStrider runs directly on your computer, meaning we have zero cloud server bills. You use your own free Google Gemini API key (free daily quota, default 250/day via <code>GEMINI_DAILY_REQUEST_LIMIT</code>, plus optional Groq) with zero credit card required.
         </div>
       </div>
 
@@ -1013,22 +1323,22 @@
     const tabData = [
       `
       <div style="display: flex; flex-direction: column; gap: 12px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: rgba(255,255,255,0.03); border-radius: 8px; border: 1px solid var(--border);">
-          <div style="display: flex; align-items: center; gap: 10px;">
+        <div class="preview-row" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: rgba(255,255,255,0.03); border-radius: 8px; border: 1px solid var(--border);">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--success);"></span>
             <span style="font-weight: 600; font-size: 0.9rem;">Ashby HQ Direct API</span>
             <span style="font-size: 0.75rem; color: var(--text-muted); font-family: var(--font-mono);">api.ashbyhq.com/posting-api/job-board</span>
           </div>
           <span style="font-size: 0.78rem; color: #818cf8; font-weight: 600;">521 Jobs Scanned • 13 Matched</span>
         </div>
-        <div style="padding: 14px 18px; background: rgba(99, 102, 241, 0.05); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: 8px; display: flex; justify-content: space-between; align-items: center;">
+        <div class="preview-row" style="padding: 14px 18px; background: rgba(99, 102, 241, 0.05); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: 8px; display: flex; justify-content: space-between; align-items: center;">
           <div>
             <div style="font-weight: 700; font-size: 0.95rem;">Notion — Software Engineer (Core Systems)</div>
             <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">Remote / India • Full-time • Experience: 0-2 years</div>
           </div>
           <span style="padding: 4px 10px; background: rgba(16, 185, 129, 0.15); color: #34d399; font-weight: 700; border-radius: 6px; font-size: 0.8rem;">Grade A (8.8/10)</span>
         </div>
-        <div style="padding: 14px 18px; background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border); border-radius: 8px; display: flex; justify-content: space-between; align-items: center;">
+        <div class="preview-row" style="padding: 14px 18px; background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border); border-radius: 8px; display: flex; justify-content: space-between; align-items: center;">
           <div>
             <div style="font-weight: 700; font-size: 0.95rem;">Linear — Frontend Engineer (Web Architecture)</div>
             <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 2px;">Remote • Full-time • Experience: Early Career</div>
@@ -1039,7 +1349,7 @@
       `,
       `
       <div style="display: flex; flex-direction: column; gap: 14px;">
-        <div style="padding: 18px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 10px; display: flex; justify-content: space-between; align-items: center;">
+        <div class="preview-row" style="padding: 18px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 10px; display: flex; justify-content: space-between; align-items: center;">
           <div>
             <div style="font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">CANDIDATE FIT ASSESSMENT</div>
             <div style="font-size: 1.6rem; font-weight: 800; font-family: var(--font-mono); margin-top: 4px; color: #34d399;">8.8 / 10 • Grade A Match</div>
@@ -1050,17 +1360,23 @@
           </div>
         </div>
         <div style="padding: 14px 16px; background: rgba(16, 185, 129, 0.08); border-radius: 8px; border: 1px solid rgba(16, 185, 129, 0.2);">
-          <div style="font-size: 0.85rem; font-weight: 700; color: #34d399; margin-bottom: 6px;">✓ Verified Matching Strengths:</div>
+          <div style="display: flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 700; color: #34d399; margin-bottom: 6px;">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            Verified Matching Strengths:
+          </div>
           <div style="font-size: 0.82rem; color: var(--text-soft);">React 19, TypeScript strict mode, Node.js microservices, distributed caching with Redis.</div>
         </div>
         <div style="padding: 14px 16px; background: rgba(245, 158, 11, 0.08); border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.2);">
-          <div style="font-size: 0.85rem; font-weight: 700; color: #fbbf24; margin-bottom: 6px;">⚠ Gaps Identified to Address in Prep:</div>
+          <div style="display: flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 700; color: #fbbf24; margin-bottom: 6px;">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            Gaps Identified to Address in Prep:
+          </div>
           <div style="font-size: 0.82rem; color: var(--text-soft);">Kubernetes cluster deployment experience, GraphQL schema federations.</div>
         </div>
       </div>
       `,
       `
-      <div style="display: flex; gap: 20px; align-items: center; justify-content: space-between; padding: 20px;">
+      <div class="preview-row" style="display: flex; gap: 20px; align-items: center; justify-content: space-between; padding: 20px;">
         <div style="flex: 1;">
           <div style="font-size: 1.2rem; font-weight: 700; margin-bottom: 8px;">Pixel-Perfect ATS Verified Resume</div>
           <p style="font-size: 0.86rem; color: var(--text-muted); line-height: 1.5; margin-bottom: 16px;">
@@ -1102,6 +1418,224 @@
     function toggleFaq(el) {
       const parent = el.parentElement;
       parent.classList.toggle('open');
+    }
+
+    // Self-Contained Interactive Inline SVG Explorer
+    const archSpecs = {
+      pipeline: {
+        nodes: [
+          { id: 'discover', x: 24, y: 80, w: 150, h: 96, color: '#6366f1', tag: '01 DISCOVER', title: 'Job Scanner', sub: 'Greenhouse • Lever • Ashby', file: 'scanner.mjs', desc: 'Queries Greenhouse, Lever, and Ashby public APIs by default, plus optional FreeHire, Agent Reach, and stealth Playwright sources.' },
+          { id: 'filter', x: 210, y: 80, w: 150, h: 96, color: '#38bdf8', tag: '02 PRE-FILTER', title: 'Zero-Cost Filter', sub: 'Dedup • Stoplist • Exp Fit', file: 'src/services/jobFilterService.mjs', desc: 'Canonicalizes URLs via jobIdentity.mjs and filters out senior roles, stoplist titles, and location mismatches with zero LLM tokens.' },
+          { id: 'guard', x: 396, y: 80, w: 150, h: 96, color: '#a855f7', tag: '03 SECURITY', title: 'Posting Guard', sub: 'HTML • Homoglyph Gate', file: 'src/security/postingGuard.mjs', desc: 'Strips zero-width chars, script/style tags, and cross-script homoglyphs; scores prompt-injection risk before any model call.' },
+          { id: 'quarantine', x: 396, y: 245, w: 150, h: 86, color: '#f59e0b', tag: 'QUARANTINE', title: 'Blocked (Risk >= 50)', sub: 'Never Sent to LLM', file: 'scan-evaluate.mjs', desc: 'Any posting scoring >= 50 on QUARANTINE_RISK_THRESHOLD is quarantined locally and surfaced as a Skip result.' },
+          { id: 'score', x: 582, y: 80, w: 150, h: 96, color: '#10b981', tag: '04 AI SCORE', title: 'AI Fit Score', sub: 'Gemini 2.5 • Groq 120B', file: 'llm/llmClient.mjs', desc: 'Evaluates candidate fit (A+ to F), strengths, and skill gaps directly via your own Gemini and Groq API keys.' },
+          { id: 'tailor', x: 768, y: 80, w: 150, h: 96, color: '#6366f1', tag: '05 TAILOR PDF', title: 'Tailor ATS PDF', sub: 'cv.md Grounded • 0-100', file: 'resume-builder.mjs', desc: 'Rewrites summary & skills strictly grounded in cv.md (factValidator.mjs), renders A4 PDF, and audits ATS readability.' },
+          { id: 'track', x: 954, y: 80, w: 126, h: 96, color: '#38bdf8', tag: '06 TRACK', title: 'Track & Prep', sub: 'SQLite WAL • STAR', file: 'tracker.mjs', desc: 'Persists applications in local SQLite WAL (data/jobstrider.db) and builds STAR interview prep dossiers.' }
+        ],
+        edges: [
+          { d: 'M 174 128 L 210 128', color: '#6366f1' },
+          { d: 'M 360 128 L 396 128', color: '#38bdf8' },
+          { d: 'M 546 128 L 582 128', color: '#a855f7' },
+          { d: 'M 732 128 L 768 128', color: '#10b981' },
+          { d: 'M 918 128 L 954 128', color: '#6366f1' },
+          { d: 'M 471 176 L 471 245', color: '#f59e0b' }
+        ],
+        simOrder: ['discover', 'filter', 'guard', 'score', 'tailor', 'track']
+      },
+      architecture: {
+        nodes: [
+          { id: 'client', x: 24, y: 128, w: 170, h: 102, color: '#38bdf8', tag: 'PRESENTATION', title: 'Candidate UI', sub: 'Web :3000 • Desktop :3847', file: 'frontend/src/App.jsx', desc: 'Vite + React Web Cockpit and Electron Desktop app communicating with the local loopback bridge.' },
+          { id: 'bridge', x: 234, y: 128, w: 170, h: 102, color: '#6366f1', tag: 'API BRIDGE', title: 'Local API Bridge', sub: '127.0.0.1:3001 • Bearer', file: 'frontend/server/zeroApi.js', desc: 'Single-user Express bridge on loopback with bearer-token mutations and real-time SSE runner logs.' },
+          { id: 'autoflow', x: 444, y: 128, w: 180, h: 102, color: '#a855f7', tag: 'ORCHESTRATOR', title: 'AutoFlow v4', sub: 'sanitizeChildEnv()', file: 'autoflow.mjs', desc: 'Orchestrates pipeline stages and spawns child workers with allow-listed env vars via process-runner.mjs.' },
+          { id: 'scanner', x: 666, y: 42, w: 185, h: 96, color: '#38bdf8', tag: 'HARVESTER', title: 'Job Scanner', sub: 'ATS APIs • sourceVerifier', file: 'src/scrapers/sourceVerifier.mjs', desc: 'Queries public ATS boards and tracks 7-state channel health in data/health-log.jsonl.' },
+          { id: 'guard_arch', x: 666, y: 222, w: 185, h: 96, color: '#f59e0b', tag: 'SECURITY GATE', title: 'Posting Guard', sub: 'Quarantine Risk >= 50', file: 'src/security/postingGuard.mjs', desc: 'Deterministic prompt-injection, HTML, and homoglyph sanitizer gating all JDs before LLM evaluation.' },
+          { id: 'llm', x: 892, y: 42, w: 184, h: 96, color: '#10b981', tag: 'BYOK AI', title: 'BYOK LLM Router', sub: 'Gemini 2.5 • Groq 120B', file: 'llm/llmClient.mjs', desc: 'Routes scoring, tailoring, and interview prep directly to your Gemini/Groq keys with factValidator grounding.' },
+          { id: 'sqlite', x: 892, y: 222, w: 184, h: 96, color: '#6366f1', tag: 'LOCAL STORAGE', title: 'SQLite WAL', sub: 'data/jobstrider.db', file: 'src/storage/db.mjs', desc: 'better-sqlite3 in WAL mode storing applications, scan results, and local PDF/Markdown artifacts.' }
+        ],
+        edges: [
+          { d: 'M 194 179 L 234 179', color: '#38bdf8' },
+          { d: 'M 404 179 L 444 179', color: '#6366f1' },
+          { d: 'M 624 160 L 666 90', color: '#38bdf8' },
+          { d: 'M 624 198 L 666 270', color: '#f59e0b' },
+          { d: 'M 851 90 L 892 90', color: '#10b981' },
+          { d: 'M 851 270 L 892 270', color: '#6366f1' },
+          { d: 'M 758 138 L 758 222', color: '#a855f7' }
+        ],
+        simOrder: ['client', 'bridge', 'autoflow', 'scanner', 'guard_arch', 'llm', 'sqlite']
+      }
+    };
+
+    let currentArchView = 'pipeline';
+    let selectedNodeId = 'discover';
+    let simTimer = null;
+
+    function buildArchSvg(view) {
+      const spec = archSpecs[view];
+      const edgesHtml = spec.edges.map(e => `
+        <path class="arch-edge-base" d="${e.d}" />
+        <path class="arch-edge-pulse" d="${e.d}" stroke="${e.color}" />
+      `).join('');
+
+      const nodesHtml = spec.nodes.map(n => `
+        <g class="arch-node${n.id === selectedNodeId ? ' is-selected' : ''}" data-node-id="${n.id}" onclick="selectArchNode('${n.id}')">
+          <rect class="node-box" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="12" fill="#111726" stroke="rgba(255,255,255,0.14)" stroke-width="1.5" />
+          <rect x="${n.x}" y="${n.y}" width="${n.w}" height="4" rx="2" fill="${n.color}" />
+          <text x="${n.x + 12}" y="${n.y + 24}" fill="${n.color}" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">${n.tag}</text>
+          <text x="${n.x + 12}" y="${n.y + 48}" fill="#f8fafc" font-family="IBM Plex Sans, sans-serif" font-size="14" font-weight="700">${n.title}</text>
+          <text x="${n.x + 12}" y="${n.y + 70}" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="10.5">${n.sub}</text>
+        </g>
+      `).join('');
+
+      return `<svg class="arch-svg" viewBox="0 0 1100 370" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="JobStrider ${view} diagram">${edgesHtml}${nodesHtml}</svg>`;
+    }
+
+    function renderArchStages() {
+      const svg = buildArchSvg(currentArchView);
+      const stage = document.getElementById('arch-stage');
+      const modalStage = document.getElementById('arch-modal-stage');
+      if (stage) stage.innerHTML = svg;
+      if (modalStage && document.getElementById('arch-modal').classList.contains('open')) {
+        modalStage.innerHTML = svg;
+      }
+      updateArchInspector();
+    }
+
+    function updateArchInspector() {
+      const spec = archSpecs[currentArchView];
+      const node = spec.nodes.find(n => n.id === selectedNodeId) || spec.nodes[0];
+      selectedNodeId = node.id;
+      const pairs = [
+        ['arch-node-title', 'arch-node-file', 'arch-node-desc'],
+        ['arch-modal-node-title', 'arch-modal-node-file', 'arch-modal-node-desc']
+      ];
+      pairs.forEach(([tId, fId, dId]) => {
+        const t = document.getElementById(tId);
+        const f = document.getElementById(fId);
+        const d = document.getElementById(dId);
+        if (t) t.textContent = node.title;
+        if (f) f.textContent = node.file;
+        if (d) d.textContent = node.desc;
+      });
+    }
+
+    function selectArchNode(nodeId) {
+      selectedNodeId = nodeId;
+      document.querySelectorAll('.arch-node').forEach(el => {
+        el.classList.toggle('is-selected', el.getAttribute('data-node-id') === nodeId);
+      });
+      updateArchInspector();
+    }
+
+    function switchArchTab(view) {
+      if (simTimer) { clearInterval(simTimer); simTimer = null; }
+      currentArchView = view;
+      selectedNodeId = archSpecs[view].nodes[0].id;
+      document.querySelectorAll('[data-arch-tab]').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-arch-tab') === view);
+      });
+      const standalone = document.getElementById('arch-standalone-link');
+      if (standalone) standalone.href = view === 'architecture' ? './architecture.html' : './pipeline.html';
+      setSimStatus('Ready • Click a node or Simulate Run');
+      renderArchStages();
+    }
+
+    function setSimStatus(text) {
+      ['arch-sim-status', 'arch-modal-sim-status'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+      });
+    }
+
+    function simulateArchRun() {
+      if (simTimer) { clearInterval(simTimer); simTimer = null; }
+      const order = archSpecs[currentArchView].simOrder;
+      let step = 0;
+      const runStep = () => {
+        if (step >= order.length) {
+          clearInterval(simTimer);
+          simTimer = null;
+          document.querySelectorAll('.arch-node').forEach(el => el.classList.remove('is-sim'));
+          setSimStatus('Run Complete • All checks passed');
+          return;
+        }
+        const id = order[step];
+        selectedNodeId = id;
+        document.querySelectorAll('.arch-node').forEach(el => {
+          const match = el.getAttribute('data-node-id') === id;
+          el.classList.toggle('is-sim', match);
+          el.classList.toggle('is-selected', match);
+        });
+        const node = archSpecs[currentArchView].nodes.find(n => n.id === id);
+        setSimStatus(`Step ${step + 1}/${order.length}: ${node.title}`);
+        updateArchInspector();
+        step += 1;
+      };
+      runStep();
+      simTimer = setInterval(runStep, 700);
+    }
+
+    function openArchModal() {
+      const modal = document.getElementById('arch-modal');
+      modal.classList.add('open');
+      const standalone = document.getElementById('arch-standalone-link');
+      if (standalone && location.protocol.startsWith('http')) {
+        standalone.style.display = 'inline-flex';
+        standalone.href = currentArchView === 'architecture' ? './architecture.html' : './pipeline.html';
+      }
+      renderArchStages();
+    }
+
+    function closeArchModal() {
+      document.getElementById('arch-modal').classList.remove('open');
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && document.getElementById('arch-modal').classList.contains('open')) {
+        closeArchModal();
+      }
+    });
+
+    renderArchStages();
+
+    // Subtle Scroll Reveal
+    const revealTargets = document.querySelectorAll('.step-card, .bento-card, .comparison-section');
+    if ('IntersectionObserver' in window && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const obs = new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-visible');
+            obs.unobserve(entry.target);
+          }
+        });
+      }, { threshold: 0.12 });
+      revealTargets.forEach(el => {
+        el.classList.add('reveal-item');
+        obs.observe(el);
+      });
+    }
+
+    // Animated Multi-Command CLI Runner
+    const cliCommands = [
+      'node autoflow.mjs',
+      'npm run ui',
+      'node scanner.mjs --sources=greenhouse,lever,ashby',
+      'node evaluate.mjs --url=https://jobs.lever.co/...'
+    ];
+    let cliIdx = 0;
+    const cliEl = document.getElementById('cli-cmd');
+    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!prefersReduced && cliEl) {
+      setInterval(() => {
+        cliIdx = (cliIdx + 1) % cliCommands.length;
+        const full = cliCommands[cliIdx];
+        let charIdx = 0;
+        cliEl.textContent = '';
+        const typer = setInterval(() => {
+          charIdx += 1;
+          cliEl.textContent = full.slice(0, charIdx);
+          if (charIdx >= full.length) clearInterval(typer);
+        }, 28);
+      }, 3600);
     }
 
     // CLI Command Copy
