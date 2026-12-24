@@ -1,0 +1,178 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">JobStrider — Your job hunt, automated on your machine.</title>
+  <desc id="hero-desc">Dark slate hero banner for JobStrider with animated CLI command pill and an animated pipeline arc from Jobs through Guard and AI Fit A+ to ATS PDF.</desc>
+
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#090d16"/>
+      <stop offset="55%" stop-color="#0c1220"/>
+      <stop offset="100%" stop-color="#11182c"/>
+    </linearGradient>
+
+    <radialGradient id="glow-indigo" cx="18%" cy="40%" r="48%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.24"/>
+      <stop offset="65%" stop-color="#6366f1" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#090d16" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="glow-radar" cx="76%" cy="52%" r="42%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#10b981" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#090d16" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="border-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.4"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0.5"/>
+    </linearGradient>
+
+    <linearGradient id="title-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="72%" stop-color="#e2e8f0"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+
+    <linearGradient id="arc-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+
+    <linearGradient id="mark-top" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+
+    <pattern id="dot-grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#94a3b8" fill-opacity="0.11"/>
+    </pattern>
+
+    <clipPath id="banner-clip">
+      <rect x="2" y="2" width="1196" height="336" rx="20"/>
+    </clipPath>
+  </defs>
+
+  <!-- Main Banner Canvas -->
+  <g clip-path="url(#banner-clip)">
+    <rect x="2" y="2" width="1196" height="336" rx="20" fill="url(#bg-grad)"/>
+    <rect x="2" y="2" width="1196" height="336" fill="url(#dot-grid)"/>
+    <rect x="2" y="2" width="1196" height="336" fill="url(#glow-indigo)"/>
+    <rect x="2" y="2" width="1196" height="336" fill="url(#glow-radar)"/>
+
+    <!-- Right: Subtle Glowing Radar / Contour Rings -->
+    <g transform="translate(895, 178)" fill="none">
+      <circle r="72" stroke="#38bdf8" stroke-opacity="0.16" stroke-width="1"/>
+      <circle r="126" stroke="#6366f1" stroke-opacity="0.14" stroke-width="1" stroke-dasharray="4 6"/>
+      <circle r="182" stroke="#10b981" stroke-opacity="0.11" stroke-width="1"/>
+      <circle r="236" stroke="#6366f1" stroke-opacity="0.07" stroke-width="1" stroke-dasharray="2 8"/>
+    </g>
+  </g>
+
+  <!-- Crisp Outer Border -->
+  <rect x="2" y="2" width="1196" height="336" rx="20" fill="none" stroke="url(#border-grad)" stroke-width="1.5"/>
+
+  <!-- LEFT: Brand Mark, Title, Subtitle, Animated CLI Pill, Caption -->
+  <g transform="translate(56, 44)">
+    <!-- Compact Geometric Prism Mark + Eyebrow Pill -->
+    <g transform="translate(0, 0)">
+      <rect x="0" y="0" width="36" height="36" rx="10" fill="#111726" stroke="#6366f1" stroke-opacity="0.55" stroke-width="1.2"/>
+      <path d="M 8 23 L 18 28 L 28 23" fill="none" stroke="#6366f1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <polygon points="18,7 28,13 18,19 8,13" fill="url(#mark-top)" fill-opacity="0.28" stroke="url(#mark-top)" stroke-width="2" stroke-linejoin="round"/>
+
+      <rect x="48" y="5" width="256" height="26" rx="13" fill="#6366f1" fill-opacity="0.15" stroke="#6366f1" stroke-opacity="0.45" stroke-width="1"/>
+      <circle cx="64" cy="18" r="3.8" fill="#10b981">
+        <animate attributeName="opacity" values="1;0.35;1" dur="2.2s" repeatCount="indefinite"/>
+      </circle>
+      <text x="76" y="22" fill="#cbd5e1" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="11" font-weight="600" letter-spacing="0.8">LOCAL-FIRST AI CAREER COPILOT</text>
+    </g>
+
+    <!-- Bold JobStrider Wordmark -->
+    <text x="0" y="96" fill="url(#title-grad)" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="56" font-weight="800" letter-spacing="-1.4">JobStrider</text>
+
+    <!-- Crisp Subtitle -->
+    <text x="2" y="130" fill="#cbd5e1" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="20" font-weight="500">Your job hunt, automated on your machine.</text>
+
+    <!-- Animated Terminal Command Pill -->
+    <g transform="translate(0, 152)">
+      <rect x="0" y="0" width="330" height="44" rx="11" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.2"/>
+      <!-- Terminal Window Dots -->
+      <circle cx="18" cy="22" r="3.5" fill="#6366f1" fill-opacity="0.7"/>
+      <circle cx="30" cy="22" r="3.5" fill="#38bdf8" fill-opacity="0.7"/>
+      <circle cx="42" cy="22" r="3.5" fill="#10b981" fill-opacity="0.7"/>
+      <line x1="56" y1="11" x2="56" y2="33" stroke="#334155" stroke-width="1"/>
+
+      <!-- Command 1: $ node autoflow.mjs -->
+      <g>
+        <animate attributeName="opacity" values="1;1;0;0;1" keyTimes="0;0.47;0.5;0.97;1" dur="6s" repeatCount="indefinite"/>
+        <text x="70" y="27" fill="#6366f1" font-family="'JetBrains Mono', Consolas, monospace" font-size="14.5" font-weight="700">$</text>
+        <text x="86" y="27" fill="#f8fafc" font-family="'JetBrains Mono', Consolas, monospace" font-size="14.5" font-weight="600">node autoflow.mjs</text>
+        <rect x="242" y="14" width="8" height="16" rx="1.5" fill="#38bdf8">
+          <animate attributeName="opacity" values="1;1;0;0;1" keyTimes="0;0.45;0.5;0.95;1" dur="0.9s" repeatCount="indefinite"/>
+        </rect>
+      </g>
+
+      <!-- Command 2: $ npm run ui -->
+      <g opacity="0">
+        <animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.47;0.5;0.97;1" dur="6s" repeatCount="indefinite"/>
+        <text x="70" y="27" fill="#10b981" font-family="'JetBrains Mono', Consolas, monospace" font-size="14.5" font-weight="700">$</text>
+        <text x="86" y="27" fill="#f8fafc" font-family="'JetBrains Mono', Consolas, monospace" font-size="14.5" font-weight="600">npm run ui</text>
+        <rect x="180" y="14" width="8" height="16" rx="1.5" fill="#38bdf8">
+          <animate attributeName="opacity" values="1;1;0;0;1" keyTimes="0;0.45;0.5;0.95;1" dur="0.9s" repeatCount="indefinite"/>
+        </rect>
+      </g>
+    </g>
+
+    <!-- 1-Line Caption -->
+    <text x="2" y="232" fill="#94a3b8" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="14" font-weight="500">Bring your own key. Local SQLite. Zero cloud leak.</text>
+  </g>
+
+  <!-- RIGHT: Animated Pipeline Flight Arc (Jobs -> Guard + AI Fit A+ -> ATS PDF) -->
+  <g>
+    <!-- Dashed Backing Path + Glowing Gradient Flight Arc -->
+    <path d="M 678 242 Q 893 58 1098 222" fill="none" stroke="#334155" stroke-width="2" stroke-dasharray="6 6"/>
+    <path d="M 678 242 Q 893 58 1098 222" fill="none" stroke="url(#arc-grad)" stroke-width="3" stroke-opacity="0.82"/>
+
+    <!-- Animated Glowing JobStrider Prism Packet along the Flight Arc (behind node cards) -->
+    <g>
+      <animateMotion dur="4.2s" repeatCount="indefinite" path="M 678 242 Q 893 58 1098 222"/>
+      <circle r="13" fill="#38bdf8" fill-opacity="0.25">
+        <animate attributeName="r" values="11;15;11" dur="1.4s" repeatCount="indefinite"/>
+      </circle>
+      <polygon points="0,-8 8,0 0,8 -8,0" fill="#f8fafc" stroke="#38bdf8" stroke-width="2">
+        <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="4.2s" repeatCount="indefinite"/>
+      </polygon>
+    </g>
+
+    <!-- Node 1: Jobs -->
+    <g transform="translate(622, 218)">
+      <rect x="0" y="0" width="112" height="48" rx="12" fill="#111726" stroke="#6366f1" stroke-width="1.5"/>
+      <circle cx="18" cy="24" r="5" fill="#6366f1"/>
+      <text x="31" y="22" fill="#f8fafc" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="13" font-weight="700">Jobs</text>
+      <text x="31" y="37" fill="#94a3b8" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">13+ sources</text>
+    </g>
+
+    <!-- Node 2: Guard + AI Fit A+ Checkpoint -->
+    <g transform="translate(808, 122)">
+      <rect x="0" y="0" width="170" height="50" rx="12" fill="#111726" stroke="#38bdf8" stroke-width="1.5"/>
+      <circle cx="18" cy="25" r="5" fill="#38bdf8"/>
+      <text x="31" y="23" fill="#f8fafc" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="12.5" font-weight="700">Guard + AI Fit</text>
+      <text x="31" y="38" fill="#94a3b8" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">Sanitize &amp; score</text>
+      <!-- A+ Badge -->
+      <rect x="132" y="13" width="28" height="24" rx="7" fill="#10b981" fill-opacity="0.2" stroke="#10b981" stroke-opacity="0.7" stroke-width="1"/>
+      <text x="146" y="29" text-anchor="middle" fill="#34d399" font-family="'JetBrains Mono', Consolas, monospace" font-size="11.5" font-weight="800">A+</text>
+    </g>
+
+    <!-- Node 3: ATS PDF Target Pin -->
+    <g transform="translate(1038, 198)">
+      <!-- Subtle Target Arrival Pulse -->
+      <rect x="-4" y="-4" width="128" height="56" rx="15" fill="none" stroke="#10b981" stroke-width="1.5" opacity="0">
+        <animate attributeName="opacity" values="0;0;0.7;0" keyTimes="0;0.82;0.9;1" dur="4.2s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="0" y="0" width="120" height="48" rx="12" fill="#111726" stroke="#10b981" stroke-width="1.6"/>
+      <circle cx="19" cy="24" r="5" fill="#10b981"/>
+      <text x="32" y="22" fill="#f8fafc" font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Arial, sans-serif" font-size="13" font-weight="700">ATS PDF</text>
+      <text x="32" y="37" fill="#94a3b8" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">Tailored match</text>
+    </g>
+  </g>
+</svg>
